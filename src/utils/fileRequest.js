@@ -133,7 +133,7 @@ requestfile.interceptors.response.use(
     }
     const status = error.response?.status;
     if (status === 401) {
-      // 🔄 2026-11-15 审计修复：与主通道统一走 forceLogin（10s 冷却护栏 + 统一
+      // 🔄 2026-11-15 审计修复④：与主通道统一走 forceLogin（10s 冷却护栏 + 统一
       //    「登录已失效」文案 + clearSession({callServer:false})），不再自写裸跳转。
       forceLogin(resData?.message);
       return Promise.reject(normalizeApiError(error, resData?.message || "登录已失效"));

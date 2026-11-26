@@ -399,8 +399,10 @@ onMounted(() => {
   display: flex;
   align-items: stretch;
   padding: 8px 0;
+  max-height: 50vh;
 }
-.flow-col { flex: 1; padding: 0 10px; min-width: 0; }
+.flow-col { flex: 1; padding: 0 10px; min-width: 0; display: flex; flex-direction: column; max-height: 50vh; }
+.col-items { height: 100%; overflow-y: auto; }
 .col-header { font-size: 12px; font-weight: 600; margin-bottom: 8px; }
 .expense-header { color: var(--money-expense); }
 .income-header { color: var(--money-income); }

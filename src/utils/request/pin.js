@@ -237,10 +237,16 @@ async function onPinSuccess(verifyResult = {}) {
   isVerifying = false
   verifyContext = null
 
-  // resolve 所有等待的 Promise
+  // 收集本轮所有调用方的 resolver（入队顺序与 requests 一一对应），
+  // 重发完成后把真实响应 resolve 回调用方。
+  // ⚠ 原实现是 pinResolve() 无参 resolve + 重发响应直接丢弃：
+  //   调用方 await 拿到 undefined（如首页 loadHomeData 的 res.data 抛 TypeError
+  //   静默进 catch），后端虽收到重发并返回数据，页面却无数据 —— 与冷却捷径
+  //   （requestPinVerify 内 resolve(data)）口径不一致，此处对齐。
+  const resolvers = []
   if (pinResolve) {
-    pinResolve()
-    pinResolve.__extraResolvers.forEach(({ resolve }) => resolve())
+    resolvers.push({ resolve: pinResolve, reject: pinReject })
+    pinResolve.__extraResolvers.forEach(entry => resolvers.push(entry))
     pinResolve = null
     pinReject = null
   }
@@ -261,10 +267,13 @@ async function onPinSuccess(verifyResult = {}) {
   // 改为限流并发：每次 attempt 都会经 refreshVolatileSecurityHeaders 换新 nonce，
   // 并发安全；上限 3 避免打爆后端连接与 PIN 风控窗口。
   const RETRY_CONCURRENCY = 3
-  const queue = [...requests]
+  const settleResolve = (index, value) => resolvers[index]?.resolve(value)
+  const settleReject = (index, err) => resolvers[index]?.reject(err)
+  const queue = requests.map((req, index) => ({ req, index }))
+  let lastData = null
   const worker = async () => {
     while (queue.length > 0) {
-      const req = queue.shift()
+      const { req, index } = queue.shift()
       try {
         const pinVerify = req.__pinVerify
         delete req.__pinVerify
@@ -280,15 +289,37 @@ async function onPinSuccess(verifyResult = {}) {
         refreshVolatileSecurityHeaders(req.headers)
 
         // P2-16：同样改用自带 8401 自愈的请求
-        await axiosWithNonceRetry(req)
+        const response = await axiosWithNonceRetry(req)
+        const data = response?.data || response
+
+        // 重发仍被 PIN 门禁拦截（极小概率：后端状态未同步）→ 回到正常弹窗
+        // 流程，不能把 {code:8303} 当普通响应 resolve 给调用方（口径同冷却捷径）
+        if (isPinResponse(data)) {
+          requestPinVerify(req, pinVerify, true).then(
+            value => settleResolve(index, value),
+            err => settleReject(index, err)
+          )
+          continue
+        }
+
+        lastData = data
+        settleResolve(index, data)
       } catch (e) {
         console.error('[PIN] Retry request failed:', e)
+        settleReject(index, e)
       }
     }
   }
   await Promise.all(
     Array.from({ length: Math.min(RETRY_CONCURRENCY, queue.length) }, worker)
   )
+
+  // 兜底：route_verify 相同 challenge 复用 resolver 时不重复入队（见
+  // requestPinVerify 去重分支），此时 resolvers 会多于 requests —— 这些调用方
+  // 等价于等同一个响应，与最后一个响应结清，避免永久挂起
+  for (let i = requests.length; i < resolvers.length; i++) {
+    settleResolve(i, lastData)
+  }
 
   isRetrying = false
 }

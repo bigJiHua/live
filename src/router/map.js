@@ -95,6 +95,12 @@ const RouterMap = [
         meta: { title: "快速登记", hideTabbar: true },
       },
       {
+        path: "finance/batch-add",
+        name: "FinanceBatchAdd",
+        component: () => import("../views/Finance/account/BatchAdd.vue"),
+        meta: { title: "批量登记", hideTabbar: true },
+      },
+      {
         path: "finance/structure",
         name: "FinanceStructure",
         component: () => import("../views/Finance/account/Structure.vue"),

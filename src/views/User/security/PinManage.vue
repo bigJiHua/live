@@ -79,8 +79,11 @@
     </div>
 
     <!-- 关闭 PIN 验证弹窗 -->
+    <!-- top 偏移：SafeKeyboard 从底部升起约 296px，居中弹窗的 footer 会被键盘盖住；
+         常驻上移 160px 让 footer 恒在键盘上方（style 经 AppDialog→AppPopup panelStyle 透传到面板） -->
     <app-dialog
       v-model:show="showDisableDialog"
+      :style="{ top: 'calc(50% - 160px)' }"
       title="关闭 PIN 码"
       show-cancel-button
       confirm-button-text="确认关闭"

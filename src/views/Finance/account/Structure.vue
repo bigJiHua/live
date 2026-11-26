@@ -522,7 +522,7 @@ onUnmounted(() => {
 }
 
 .flow-stats.is-empty .flow-empty {
-  color: var(--theme-danger-color);
+  color: var(--theme-text-secondary);
   font-weight: 500;
 }
 
