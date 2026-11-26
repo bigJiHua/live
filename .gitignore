@@ -15,6 +15,7 @@ dist-ssr
 build-error.txt
 build-output.txt
 codex.agent.md
+test
 
 # Editor directories and files
 .vscode
