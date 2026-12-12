@@ -37,12 +37,13 @@
 <script setup>
 import { reactive, ref, watch, onBeforeUnmount } from 'vue';
 import { getAiBudgetSettings, putAiBudgetSettings } from '@/utils/api/ai';
-import { BUDGET_FIELDS, BUDGET_KEYS, budgetPayload } from '@/utils/aiBudgetSettings';
+import { BUDGET_FIELDS, BUDGET_KEYS, budgetPayload, validateBudgetResponse } from '@/utils/aiBudgetSettings';
 const props = defineProps({ active: Boolean, standalone: Boolean });
 const settings = ref(null), loading = ref(false), saving = ref(false), error = ref(''), notice = ref('');
 const form = reactive({}), outputMode = ref('max'), outputTokens = ref(4096);
 let revision = 0;
 function apply(value) {
+  validateBudgetResponse(value);
   settings.value = value;
   for (const field of BUDGET_FIELDS) form[field.key] = value.values[field.key] / field.scale;
   const output = value.overrides.maxOutputTokens;

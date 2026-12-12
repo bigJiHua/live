@@ -78,6 +78,16 @@ const artifactId = entry => entry.draftId || entry.draft?.id || entry.proposalId
 export function mergeSyncMessages(existing, incoming, protect = () => false) {
   const result = [...existing];
   for (const next of incoming) {
+    if (next.captureConfirmation && next.draftId) {
+      const batch = result.find(entry => entry.captureCard?.status === 'confirmed' &&
+        entry.captureCard.captureId === next.captureConfirmation.captureId && Array.isArray(entry.pendingDrafts));
+      const member = batch?.pendingDrafts.find(draft => draft.id === next.draftId);
+      if (member) {
+        if (next.draft && next.draft.version >= member.version && !protect(batch))
+          batch.pendingDrafts = batch.pendingDrafts.map(draft => draft.id === member.id ? next.draft : draft);
+        continue;
+      }
+    }
     if (next.requestId && result.some(entry => entry.role === next.role &&
       entry.supersededRequestIds?.includes(next.requestId))) continue;
     const sameTurn = entry => entry.role === next.role &&
@@ -112,6 +122,8 @@ export function mergeSyncMessages(existing, incoming, protect = () => false) {
       // including when a retry replaces its predecessor with a new request ID.
       if (local.sentAt) preserved.sentAt = local.sentAt;
       // A local stream owns the in-flight state until its final event/receipt.
+      if (local.requestId === next.requestId && local._liveStream && !next.messageId && next.pending)
+        for (const key of ['turn','pending','error','text','lastError','thinkingState','thinkingLive','thinkingDraftRounds']) preserved[key] = local[key];
       if (!local.remote && local.requestId === next.requestId && local.turn?.state === 'sending' && next.remote)
         for (const key of ['turn','pending','error','text','lastError','authorizationRequest','authorizationDenied']) preserved[key] = local[key];
       // The validated local receipt may contain a longer reply than older
@@ -122,6 +134,12 @@ export function mergeSyncMessages(existing, incoming, protect = () => false) {
       if (confirmation) for (const key of ['text','requestId','messageId','createdAt','turn']) preserved[key] = local[key];
       if (protect(local)) for (const key of ['draft','draftId','draftNotice','proposal','proposalId','inputCandidate','financialCheck','financialChoices','financialClosed','pendingTask','pendingTaskClosed','pendingCompletedIndices']) preserved[key] = local[key];
       for (const key of ['draft','proposal']) if (local[key]?.version > (next[key]?.version || 0)) preserved[key] = local[key];
+      // An older history/receipt echo cannot revive choices over a newer task
+      // revision or an explicit terminal null marker of the same request.
+      if (local.businessContinuation && next.businessContinuation?.taskId === local.businessContinuation.taskId &&
+          local.businessContinuation.revision > next.businessContinuation.revision ||
+          local.requestId === next.requestId && Object.hasOwn(local, 'businessContinuation') && local.businessContinuation === null && next.businessContinuation)
+        for (const key of ['businessContinuation', 'businessContinuationUnavailable']) preserved[key] = local[key];
       // A server snapshot confirms a locally rendered result without deleting
       // its original reply, progress details, or image preview.
       Object.assign(local, next, preserved, { id: local.id,

@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="theme-color" content="#3a66e0" />
+    <title>财务助手</title>
+    <!-- 主站靠 MainLayout 的 .app-wrapper--chat(100dvh) 撑满；嵌入版没有 MainLayout，
+         这里补齐根高度链，否则 .chat-page{height:100%} 解析成 auto、输入框不贴底。
+         实测部分 WebView 内核 vh/dvh 恒 0（AVD WebView 149），根高度改由 main.js
+         按 innerHeight 写 px；--embed-vh 供下方弹窗 max-height 兜底。 -->
+    <style>
+      html,body,#app{height:100%}
+      .capability-auth{max-height:calc(var(--embed-vh, 100vh) * .92) !important}
+      /* 同内核 vh/% 恒 0 的其余 functional 位（追加174）：历史底弹、追溯日志、
+         个性化/模型/预算三页根高。van-popup 内联 %/vh 由 main.js 改 px。 */
+      .history-sheet-bottom{max-height:calc(var(--embed-vh, 100vh) * .76) !important}
+      .trace-list{max-height:calc(var(--embed-vh, 100vh) * .6) !important}
+      .personalization-page,.model-settings-page,.budget-page{height:var(--embed-vh, 100vh) !important}
+      /* 确认入账弹窗内容区（追加175）：vant 默认 --van-dialog-message-max-height:60vh，
+         同内核塌 0 只剩一行 padding 被迫滚动；变量在 .van-dialog 上改 px。 */
+      .van-dialog{--van-dialog-message-max-height:calc(var(--embed-vh, 100vh) * .6) !important}
+      /* 模型选择浮层（2026-11-14）：.van-popup 规则自带 max-height:100%，popover 经 popper
+         改为 position:absolute 后，该 100% 按根包含块解析——本内核「根%」恒 0 ⇒ 包装层被钳成
+         0 高，内容（overflow:visible）向下溢出沉到屏幕底边外，浮层只露出顶部一条。
+         桌面内核 100% 正常解析所以 Web 无此症。popover 属小型菜单浮层，高度天然由内容决定，
+         解除钳制即可；列表自身另有 max-height 190px 兜底滚动。 */
+      .van-popover{max-height:none !important}
+    </style>
+    <!--
+      APP 离线 WebView 专用入口（Compose AiWebScreen 承载）。
+      与主站 index.html 的差异（刻意分化，勿同步回主站）：
+      1. 无 CSP meta：主站生产 CSP 的 script-src 'self' 会拦掉下方内联引导脚本；
+         本页是打包进 APK 的离线资产，脚本来源即资产本身。
+      2. 无 PWA / favicon / apple-touch-icon：WebView 内无意义。
+      3. 内联引导脚本先于模块执行：注入原生登录态/主题 + 请求体中转 shim。
+    -->
+    <script>
+      (function () {
+        // ── 1. 原生桥：登录态 / 主题注入（Bearer 通道，见 web/src/utils/authState.js 头注）──
+        var cfg = null;
+        try {
+          if (window.AndroidBridge && AndroidBridge.getConfig) cfg = JSON.parse(AndroidBridge.getConfig());
+        } catch (e) { /* 桌面调试无桥时按未登录走 */ }
+        window.__LIVE_EMBED__ = cfg || {};
+        try {
+          if (cfg && cfg.token) localStorage.setItem('finance_token', cfg.token);
+          if (cfg && cfg.themeChoice) localStorage.setItem('ui-theme-choice', cfg.themeChoice);
+          sessionStorage.setItem('finance_auth', JSON.stringify({ ok: 1, at: Date.now(), username: (cfg && cfg.username) || '' }));
+        } catch (e) { /* 存储被禁时降级：请求层会 401 → 登录失效页 */ }
+
+        // ── 2. 请求体中转 ──
+        // Android shouldInterceptRequest 拿不到 POST/PUT/DELETE 的请求体（平台限制）。
+        // 这里在请求发出前把 body  base64 交给原生暂存（AndroidBridge.stashBody），
+        // 原生代理转发时按 X-Embed-Body-Id 取回。GET/SSE 响应流不受影响。
+        var seq = 0;
+        function stash(bytes, contentType) {
+          var id = 'b' + Date.now().toString(36) + '_' + (++seq);
+          var u8 = new Uint8Array(bytes);
+          var bin = '';
+          for (var i = 0; i < u8.length; i += 0x8000) {
+            bin += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+          }
+          try { AndroidBridge.stashBody(id, btoa(bin), contentType || ''); } catch (e) { return null; }
+          return id;
+        }
+        function bodyToBytes(body) {
+          if (body == null) return Promise.resolve(null);
+          if (typeof body === 'string') return Promise.resolve({ bytes: new TextEncoder().encode(body).buffer, ct: null });
+          if (typeof FormData !== 'undefined' && body instanceof FormData) {
+            // Response 序列化 FormData 为 multipart，boundary 与 Content-Type 配套
+            var resp = new Response(body);
+            return resp.arrayBuffer().then(function (buf) { return { bytes: buf, ct: resp.headers.get('content-type') }; });
+          }
+          if (typeof Blob !== 'undefined' && body instanceof Blob) {
+            return body.arrayBuffer().then(function (buf) { return { bytes: buf, ct: body.type || null }; });
+          }
+          if (body instanceof ArrayBuffer) return Promise.resolve({ bytes: body, ct: null });
+          if (ArrayBuffer.isView(body)) return Promise.resolve({ bytes: body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength), ct: null });
+          if (typeof URLSearchParams !== 'undefined' && body instanceof URLSearchParams) {
+            return Promise.resolve({ bytes: new TextEncoder().encode(body.toString()).buffer, ct: 'application/x-www-form-urlencoded' });
+          }
+          return Promise.resolve({ bytes: new TextEncoder().encode(String(body)).buffer, ct: null });
+        }
+        function hasBodyMethod(m) { return /^(POST|PUT|DELETE|PATCH)$/i.test(m || 'GET'); }
+
+        // fetch（AI SSE 流式请求走这里）
+        var origFetch = window.fetch;
+        window.fetch = function (input, init) {
+          try {
+            var isReq = typeof Request !== 'undefined' && input instanceof Request;
+            var method = (init && init.method) || (isReq ? input.method : 'GET');
+            var body = init && init.body !== undefined ? init.body : (isReq ? input.body : null);
+            if (!hasBodyMethod(method) || body == null || !window.AndroidBridge) return origFetch.apply(this, arguments);
+            var p = (isReq && !(init && init.body !== undefined))
+              ? input.clone().arrayBuffer().then(function (buf) { return { bytes: buf, ct: input.headers.get('content-type') }; })
+              : bodyToBytes(body);
+            var self = this, args = arguments;
+            return p.then(function (r) {
+              var id = r && r.bytes ? stash(r.bytes, r.ct) : null;
+              if (!id) return origFetch.apply(self, args);
+              var headers = new Headers((init && init.headers) || (isReq ? input.headers : undefined));
+              headers.set('X-Embed-Body-Id', id);
+              if (r.ct) headers.set('Content-Type', r.ct);
+              var ni = Object.assign({}, init, { headers: headers });
+              return origFetch.call(self, input, ni);
+            });
+          } catch (e) { return origFetch.apply(this, arguments); }
+        };
+
+        // XHR（axios 主请求通道）
+        var O = XMLHttpRequest.prototype.open, S = XMLHttpRequest.prototype.send;
+        XMLHttpRequest.prototype.open = function (m) { this.__embedMethod = m; return O.apply(this, arguments); };
+        XMLHttpRequest.prototype.send = function (body) {
+          var xhr = this;
+          if (!hasBodyMethod(xhr.__embedMethod) || body == null || !window.AndroidBridge) return S.apply(xhr, arguments);
+          bodyToBytes(body).then(function (r) {
+            var id = r && r.bytes ? stash(r.bytes, r.ct) : null;
+            if (id) {
+              xhr.setRequestHeader('X-Embed-Body-Id', id);
+              // 仅 FormData 需要覆盖 Content-Type（boundary 配套）；字符串 body 不动原头
+              if (r.ct) xhr.setRequestHeader('Content-Type', r.ct);
+            }
+            S.call(xhr, body);
+          }).catch(function () { S.call(xhr, body); });
+        };
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="./main.js"></script>
+  </body>
+</html>

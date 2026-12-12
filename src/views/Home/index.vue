@@ -164,6 +164,15 @@
         @click="goToAddFlow"
         >快速登记流水</app-button
       >
+      <app-button
+        type="primary"
+        plain
+        size="small"
+        round
+        icon="orders-o"
+        @click="goToBatchAdd"
+        >批量登记</app-button
+      >
     </div>
 
     <van-cell-group inset class="recent-records">
@@ -344,6 +353,10 @@ const goSubPage = (page) => {
 
 const goToAddFlow = () => {
   router.push("/finance/quick-add");
+};
+
+const goToBatchAdd = () => {
+  router.push("/finance/batch-add");
 };
 
 const formatMoney = (val) => {
@@ -693,6 +706,7 @@ onMounted(() => {
 .quick-add-bar {
   margin: 12px 16px;
   display: flex;
+  gap: 8px;
 }
 
 .quick-add-bar .app-btn {

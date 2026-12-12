@@ -22,7 +22,7 @@ export function useAssistantSync({ state, services, runtime, actions }) {
   const { createConversationSync, mergeSyncMessages, subscribeAiConversation,
     getAiConversationSync, clearConversation, clearLastConversation, STAGE_LABELS } = services;
   const { restoreBusinessHistory, nearBottom, bottom, invalidateRequests, stopAllPolling, stopReceiptPoll, settleSyncedTurn,
-    startReceiptPoll, settleTurn, clearImage, releaseImages } = actions;
+    startReceiptPoll, settleTurn, clearImage, releaseImages, attachRemoteTurn } = actions;
   let syncCursor = 0;
   let syncConversation = '';
   let stopBusyWatch;
@@ -122,6 +122,21 @@ export function useAssistantSync({ state, services, runtime, actions }) {
     for (const activity of snapshot.activities) {
       if (superseded.has(activity.requestId) || messages.value.some(item => item.role === 'assistant' && item.supersededRequestIds?.includes(activity.requestId))) continue;
       const existing = messages.value.find(item => item.role === 'assistant' && item.requestId === activity.requestId);
+      const pending = ['queued', 'running'].includes(activity.status);
+      // A live subscriber owns provisional UI. Static activity echoes may discover
+      // it, but must not overwrite its thinking state with remote/uncertain again.
+      if (existing && pending && !existing.messageId) {
+        const updatedAt = activity.updatedAt ?? activity.createdAt;
+        if (existing._syncActivityUpdatedAt > updatedAt ||
+          ['failed', 'completed'].includes(existing._syncActivityStatus)) continue;
+        existing._syncActivityUpdatedAt = updatedAt;
+        existing._syncActivityStatus = activity.status;
+        if (!existing._liveStream && existing.turn?.state !== 'sending')
+          existing.text = STAGE_LABELS[activity.stage] || '另一台设备的请求正在处理中';
+        if (existing.turn?.state !== 'sending' || existing._liveStream)
+          if (typeof attachRemoteTurn === 'function') void attachRemoteTurn(existing);
+        continue;
+      }
       if (existing && !existing.remote) {
         if (existing.turn?.state === 'sending' && activity.status === 'failed' &&
           ['AI_TURN_INTERRUPTED', 'AI_TURN_TIMEOUT', 'AI_REQUEST_CANCELLED'].includes(activity.errorCode)) {
@@ -135,11 +150,13 @@ export function useAssistantSync({ state, services, runtime, actions }) {
         continue;
       }
       if (existing?.messageId || activity.status === 'completed' && !existing) continue;
+      // 追加181（R5）：既有 remote 条目仍进行中——重试挂载活流（内部按 requestId 去重）。
+      if (existing?.remote && ['queued', 'running'].includes(activity.status) &&
+        existing.turn?.state === 'remote' && typeof attachRemoteTurn === 'function') attachRemoteTurn(existing);
       const updatedAt = activity.updatedAt ?? activity.createdAt;
       const rank = { queued: 0, running: 1, failed: 2, completed: 3 };
       if (existing?._syncActivityUpdatedAt > updatedAt || existing?._syncActivityUpdatedAt === updatedAt &&
         (rank[existing._syncActivityStatus] ?? -1) > (rank[activity.status] ?? -1)) continue;
-      const pending = ['queued', 'running'].includes(activity.status);
       const awaitingAuthorization = activity.status === 'failed' && isAiAuthorizationFailure(activity.errorCode);
       const preparationNotAdmitted = activity.status === 'failed' &&
         ['AI_PREPARATION_TIMEOUT', 'AI_PREPARATION_CANCELLED'].includes(activity.errorCode);
@@ -162,6 +179,10 @@ export function useAssistantSync({ state, services, runtime, actions }) {
           request: { message: activity.message, conversationId: snapshot.conversationId },
           state: pending ? 'remote' : awaitingAuthorization ? 'awaiting_authorization' : activity.status === 'completed' ? 'completed' : 'failed' } });
       messages.value = mergeSyncMessages(messages.value, additions);
+      // 追加181（R5）：多端同看——外来进行中的轮次把活流接上（按 requestId 去重，失败回落静态文案）。
+      const remotePending = messages.value.find(item => item.role === 'assistant' && item.requestId === activity.requestId &&
+        item.turn?.state === 'remote' && item.pending);
+      if (remotePending && typeof attachRemoteTurn === 'function') attachRemoteTurn(remotePending);
     }
     syncCursor = Math.max(syncCursor, snapshot.lastId);
     if (wasNear && incoming.length) await bottom();

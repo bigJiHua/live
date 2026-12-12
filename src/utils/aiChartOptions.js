@@ -73,16 +73,21 @@ export function buildAiChartOptions(chart, dataset, { textColor } = {}) {
     && chart.xKey === 'month' && ['bar', 'line'].includes(chart.type);
   const cardData = cardMonths ? cardMonthSeries(chart, dataset, label) : null;
   const billLabels = dataset.datasetId === 'card-bills' && chart.xKey === 'name' && ['bar', 'line'].includes(chart.type) ? cardBillLabels(dataset) : null;
+  // 2026-11-15（域3 复现）：读取层默认按日期倒序返回，折线/柱状图横轴必须与时间同向，
+  // 否则逐日走势图会从最新一天往回画。只调整绘图顺序，不改动任何数值。
+  const timeOrdered = ['bar', 'line'].includes(chart.type) && (chart.xKey === 'date' || chart.xKey === 'month')
+    ? [...dataset.rows].sort((left, right) => String(left[chart.xKey] ?? '').localeCompare(String(right[chart.xKey] ?? '')))
+    : dataset.rows;
   const series = cardData?.series || (chart.type === 'pie' ? [{ type: 'pie', center: ['50%', '54%'], radius: ['24%', '56%'],
     label: { show: true, position: 'inside', formatter: '{d}%', fontSize: 9, color: '#fff' }, labelLine: { show: false },
     data: dataset.rows.filter(row => row[chart.yKeys[0]] != null)
       .map(row => ({ name: String(row[chart.xKey] ?? '未知'), value: Number(row[chart.yKeys[0]]) })) }] :
     chart.yKeys.map(key => ({ type: chart.type, name: label(key), ...decimalTooltip(key),
-      data: dataset.rows.map(row => row[key] == null ? null : Number(row[key])) })));
+      data: timeOrdered.map(row => row[key] == null ? null : Number(row[key])) })));
   return { animation: false, title: { text: chart.title, left: 'center', top: 2, textStyle: { fontSize: 11, ...(textColor ? { color: textColor } : {}) } },
     tooltip: { trigger: chart.type === 'pie' ? 'item' : 'axis', renderMode: 'richText' },
     legend: { bottom: 0, textStyle: { fontSize: 10, ...(textColor ? { color: textColor } : {}) } },
     ...(chart.type !== 'pie' ? { grid: { left: 40, right: 12, top: 34, bottom: 44 },
-      xAxis: { type: 'category', data: cardData?.months || billLabels || dataset.rows.map(row => String(row[chart.xKey] ?? '')) },
+      xAxis: { type: 'category', data: cardData?.months || billLabels || timeOrdered.map(row => String(row[chart.xKey] ?? '')) },
       yAxis: { type: 'value' } } : {}), series };
 }

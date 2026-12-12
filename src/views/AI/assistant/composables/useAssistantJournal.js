@@ -1,14 +1,16 @@
 import { nextTick, watch } from 'vue';
 import { mergeSyncMessages } from '../../../../utils/aiConversationSync.js';
+import { applyCurrentSemanticProjection, validateAiArtifactProjection } from '../../../../utils/aiArtifactProjection.js';
 
 // Local storage keeps text drafts and unfinished turns; image data never enters it.
 export function useAssistantJournal({ state, services, runtime, actions }) {
   const { conversationId, input, grant, messages } = state;
   const { route, router, readDraft, saveDraft, readTurns, addTurn, updateTurn, dropTurn,
     saveLastConversation, getAiBusinessReceipt, restoreAiBusinessHistory,
-    getAiDraft, getAiProposal, getAiTransactionCandidate, getAiPendingTransaction } = services;
+    getAiDraft, getAiProposal, getAiTransactionCandidate, getAiPendingTransaction, getAiBusinessContinuation,
+    getAiConversationArtifactProjection } = services;
   const { stopSyncPolling, refreshGrant, resizeInput, startSyncPolling,
-    applyReceipt, startReceiptPoll, bottom } = actions;
+    applyReceipt, startReceiptPoll, bottom, attachLiveTurn } = actions;
   let draftConversation = conversationId.value;
   let draftTimer;
   let journalRevision = 0;
@@ -49,9 +51,23 @@ export function useAssistantJournal({ state, services, runtime, actions }) {
   function finishTurn(entry) { dropTurn(conversationId.value, entry.requestId); }
 
   async function restoreBusinessHistory(list, id = conversationId.value) {
+    // Destination IDs can differ while history is being restored. Its caller
+    // commits that transition; a source-ID change/disposal invalidates this read.
+    const sourceId = conversationId.value;
+    const current = () => isActive() && sourceId === conversationId.value;
     const restored = await restoreAiBusinessHistory(list, getAiDraft,
       proposalId => getAiProposal(proposalId, { suppressToast: true }), getAiTransactionCandidate,
-      () => getAiPendingTransaction(id));
+      () => getAiPendingTransaction(id), getAiBusinessContinuation ? () => getAiBusinessContinuation(id) : undefined);
+    const semanticEntries = restored.filter(entry => entry.role === 'assistant' && entry.semanticSummary != null);
+    if (semanticEntries.length && current()) {
+      let snapshot = null;
+      try {
+        if (id && getAiConversationArtifactProjection)
+          snapshot = validateAiArtifactProjection(await getAiConversationArtifactProjection(id));
+      } catch { /* Read failure is unknown, never a historical pending fallback. */ }
+      if (current()) for (const entry of semanticEntries)
+        entry.currentSemanticProjection = applyCurrentSemanticProjection(entry.semanticSummary, snapshot);
+    }
     const originals = new Map();
     for (const source of list) if (source.role === 'user' && source.requestId)
       originals.set(source.requestId, source.content ?? source.text ?? '');
@@ -86,6 +102,11 @@ export function useAssistantJournal({ state, services, runtime, actions }) {
         messages.value = mergeSyncMessages(messages.value, []);
         if (existing.some(item => item.role === 'assistant' && (item.turn?.state === 'completed'
           || item._failedPersistedRequestId === turn.requestId || item.messageId && item.turn?.state === 'failed'))) dropTurn(id, turn.requestId);
+        else {
+          const assistant = existing.find(item => item.role === 'assistant');
+          if (typeof attachLiveTurn === 'function') await attachLiveTurn(assistant);
+          if (!current()) return;
+        }
         continue;
       }
       const sentAt = predecessorTimes.length ? Math.min(...predecessorTimes) : turn.sentAt || turn.at;
@@ -107,6 +128,10 @@ export function useAssistantJournal({ state, services, runtime, actions }) {
         restoredEntry.turn.state = 'failed';
         continue;
       }
+      // 追加181（真环境修复③）：刷新恢复的未终态轮次——先重挂还在跑的活流，
+      // 接上即由流接管渲染与收敛（含自身停止回退）；不在线才走只读回执。
+      if (typeof attachLiveTurn === 'function' && await attachLiveTurn(restoredEntry)) continue;
+      if (!current() || !messages.value.includes(restoredEntry)) return;
       try {
         const receipt = await getAiBusinessReceipt(turn.requestId);
         if (!current() || !messages.value.includes(restoredEntry)) return;

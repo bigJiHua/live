@@ -9,7 +9,9 @@
  * - 写方法 AES 加密封包 {_p: encrypt(rawData, aesKey)}（crypto/handshake 同源）
  * - 同一批安全头：一次性 nonce/时间戳/指纹/设备上下文（securityHeaders/client 同源）
  * - Cookie 会话（credentials: 'include'）
- * - 业务 401 → 清会话跳登录；其余错误 → normalizeApiError 同款错误形状
+ * - PIN 门禁（{code:8303,status:401}）→ 抛业务错误，不清会话不跳转（2026-11-15 修复：
+ *   曾误判 401 并调后端 logout，销毁仍有效的 Cookie）
+ * - 业务 401 → 清本地会话跳登录（callServer:false）；其余错误 → normalizeApiError 同款错误形状
  * - 🔁 解密隧道失效自愈（2026-11-07）：400「请求数据非法」= 服务端解密失败
  *   （前端握手 key 与当前服务端不一致，多端/多服务器漂移典型）⇒ 清 key 重新
  *   握手后用新 key 重新加密重发一次。请求未进入业务层（安全中间件已拒），
@@ -24,6 +26,7 @@ import { createClientNonce } from '../securityHeaders';
 import { getLegacyToken } from '../authState';
 import { clearSession } from '../session';
 import { normalizeApiError } from './helpers';
+import { isPinResponse } from './pin';
 import { createSseFrameParser } from '../aiSse';
 
 const DECRYPT_FAIL_MESSAGES = ['请求数据非法', 'KEY_ERR'];
@@ -111,8 +114,25 @@ export async function streamRequest({ url, data, onEvent, signal, timeoutMs }) {
       let payload = null;
       try { payload = await abortable(() => response.json(), controller.signal); }
       catch (error) { if (controller.signal.aborted) throw error; }
+      // 🔧 PIN 门禁优先（2026-11-15 审计修复②，回归 a8e422e 同类缺陷）：
+      //    锁定态业务体是 `{code:8303, status:401}`（HTTP 200，pinSecurityGuard.respond）。
+      //    必须在 401 判定**之前**识别——旧实现误判成登录失效后
+      //    `clearSession()`（缺省 callServer:true）会调后端 /auth/logout，
+      //    把仍然有效的 httpOnly Cookie 真清掉（7 天会话被强制销毁），再硬跳登录页。
+      //    现按「已登录但待 PIN 验证」处理：不清会话、不跳转，抛服务端文案的
+      //    业务错误（status 带门禁码，避免下游按 401 二次误判），AI 层原样展示；
+      //    用户完成 PIN 验证后重新发起对话即可。
+      if (payload && isPinResponse(payload)) {
+        throw Object.assign(new Error(payload.message || '系统已锁定，请先完成 PIN 验证'), {
+          status: payload.code || 8303,
+          code: 'PIN_REQUIRED',
+          kind: 'business',
+        });
+      }
       if (payload && (payload.status === 401 || response.status === 401)) {
-        clearSession();
+        // 🔄 与主通道语义对齐（response.js forceLogin）：此刻令牌已失效，
+        //    调后端 logout 没有意义 ⇒ callServer:false（旧实现缺省 true）。
+        clearSession({ callServer: false });
         window.location.replace('/login');
         throw Object.assign(new Error(payload.message || '登录已失效'), { status: 401, code: 'AUTH_REQUIRED', kind: 'business' });
       }
@@ -165,12 +185,20 @@ export async function subscribeRequest({ url, onEvent, signal }) {
     const response = await abortable(() => fetch(config.baseURL + url, { method: 'GET', credentials: 'include', headers, signal: controller.signal }), controller.signal);
     if (!response.headers.get('content-type')?.includes('text/event-stream')) {
       const data = await abortable(() => response.json(), controller.signal);
-      throw normalizeApiError({ response: { status: response.status, data, headers: response.headers } }, '会话同步暂不可用');
+      if (isPinResponse(data)) throw Object.assign(new Error(data.message || '系统已锁定，请先完成 PIN 验证'),
+        { status: data.code || 8303, code: 'PIN_REQUIRED', kind: 'business' });
+      if (data?.status === 401 || response.status === 401) {
+        clearSession({ callServer: false }); window.location.replace('/login');
+        throw Object.assign(new Error(data?.message || '登录已失效'), { status: 401, code: 'AUTH_REQUIRED', kind: 'business' });
+      }
+      const payload = data?.error && typeof data.error === 'object' ? { ...data, ...data.error } : data;
+      throw normalizeApiError({ response: { status: response.status, data: payload, headers: response.headers } }, '会话同步暂不可用');
     }
     reader = response.body.getReader();
     const decoder = new TextDecoder();
-    let frames = Promise.resolve();
+    let frames = Promise.resolve(), terminal = false;
     const parser = createSseFrameParser(frame => {
+      if (frame.event === 'done' || frame.event === 'error') terminal = true;
       frames = frames.then(() => { if (!controller.signal.aborted) return onEvent?.(frame); });
       frames.catch(() => {}); // A late asynchronous callback must not become an orphan rejection after abort.
     });
@@ -179,6 +207,7 @@ export async function subscribeRequest({ url, onEvent, signal }) {
       if (part.done) break;
       parser.push(decoder.decode(part.value, { stream: true }));
       await abortable(() => frames, controller.signal);
+      if (terminal) break;
     }
     parser.end(); await abortable(() => frames, controller.signal);
   } finally {

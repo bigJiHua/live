@@ -5,10 +5,33 @@
       <div><h1>AI 个性化</h1><p>管理它记住的事、对你的了解和回答规则</p></div>
       <button type="button" aria-label="刷新个性化信息" :disabled="state.busy || state.loading" @click="load"><van-icon name="replay" /></button>
     </header>
-    <nav class="tabs" aria-label="个性化分类"><button v-for="item in tabs" :key="item.id" type="button" :class="{ selected: tab === item.id }" :aria-pressed="tab === item.id" @click="tab = item.id">{{ item.label }}</button></nav>
-    <main class="page-body" :aria-busy="state.busy || state.loading">
+    <nav class="tabs" aria-label="个性化分类"><button v-for="item in tabs" :key="item.id" type="button" :class="{ selected: tab === item.id }" :aria-pressed="tab === item.id" @click="item.id === 'context' ? openContext() : tab = item.id">{{ item.label }}</button></nav>
+    <main class="page-body" :aria-busy="state.busy || state.loading || context.busy || context.loading">
       <p v-if="state.error" class="feedback error" role="alert">{{ state.error }}</p>
       <p v-if="state.notice" class="feedback success" role="status">{{ state.notice }}</p>
+      <!-- 2026-11-17：上下文摘要开关（数据库存储：ai_user_preference 本人覆盖，ai_config 站点默认）。 -->
+      <section v-if="tab === 'context'" aria-label="上下文摘要">
+        <p v-if="context.error" class="feedback error" role="alert">{{ context.error }}</p>
+        <div class="setting-row">
+          <div>
+            <strong>旧对话摘要（模型语义摘要）</strong>
+            <p>对话变长后，仅对缺少摘要的旧轮次按预算后台生成摘要；一次可能有多次额外模型调用，受每日额度限制，消耗可在调用日志中核查。关闭时用确定性摘录（不额外调用）。摘要可能省略细节，只作背景参考，不是执行证据；金额仍以重新查询为准，原对话不会删除。</p>
+            <p class="hint">站点默认：{{ context.siteDefault === true ? '开启' : context.siteDefault === false ? '关闭' : '未设置' }}{{ context.userSet ? '；你已手动选择' : '；你未手动选择' }}。</p>
+          </div>
+          <van-switch :model-value="context.enabled" size="22" :disabled="context.busy || context.loading || context.siteDefault === undefined" @update:model-value="setContextSummary" />
+        </div>
+        <!-- 2026-11-19（负责人拍板）：站点默认层同为开关，紧随本人开关之下。
+             单用户部署、无管理员体系，故不做权限区分；只有开/关两态，没有「跟随默认」。 -->
+        <div class="setting-row">
+          <div>
+            <strong>站点默认（旧对话摘要）</strong>
+            <p>全站默认是否开启旧对话摘要。关闭后所有用户都改用确定性摘录（不额外调用、不产生模型费用）；开启后未手动选择过的用户按此默认值执行。已手动选择过的用户不受此项影响。</p>
+            <p class="hint">改动即时生效，影响全站所有账号。</p>
+          </div>
+          <van-switch :model-value="context.siteDefault === true" size="22" :disabled="context.busy || context.loading || context.siteDefault === undefined" @update:model-value="setSiteContextSummary" />
+        </div>
+        <p class="hint">改动即时生效，只影响你本人的账号。</p>
+      </section>
       <div v-if="state.loading && !state.data" class="empty"><van-loading size="24" /><p>正在读取你的个性化设置…</p></div>
       <div v-else-if="!state.data" class="empty"><p>暂时无法读取个性化设置。</p><button class="primary" @click="load">重新读取</button></div>
       <template v-else>
@@ -69,10 +92,11 @@
 </template>
 
 <script setup>
-import { computed, ref, onMounted, onBeforeUnmount } from 'vue';
+import { computed, reactive, ref, onMounted, onBeforeUnmount } from 'vue';
 import { useRouter, onBeforeRouteLeave } from 'vue-router';
 import { showConfirmDialog } from 'vant';
 import { personalizationApi } from '@/utils/api/aiPersonalization';
+import { getAiPreferences, putAiPreference, putAiSiteContextSummary } from '@/utils/api/ai';
 import { PROFILE_CATEGORIES, MEMORY_TYPES } from '@/utils/aiPersonalization';
 import { usePersonalization } from './assistant/composables/usePersonalization.js';
 import { usePersonalizationBackGuard } from './assistant/composables/usePersonalizationBackGuard.js';
@@ -80,7 +104,55 @@ import { usePersonalizationBackGuard } from './assistant/composables/usePersonal
 const router = useRouter(), controller = usePersonalization(personalizationApi);
 const { state, rulesDirty, load, addRule, resetRules, saveRules, setSetting, toggleMemory, newMemory, editMemory, saveMemory, removeMemory, openHistory, restoreMemory, editProfile, saveProfile, confirmProfile, removeProfile, generateProfile } = controller;
 const tab = ref('memories'), search = ref('');
-const tabs = [{ id: 'memories', label: '记忆' }, { id: 'profile', label: 'AI 对我的了解' }, { id: 'rules', label: '自定义规则' }];
+const tabs = [{ id: 'memories', label: '记忆' }, { id: 'profile', label: 'AI 对我的了解' }, { id: 'rules', label: '自定义规则' }, { id: 'context', label: '上下文' }];
+
+// 2026-11-17：上下文摘要开关（独立于记忆/规则的个性化数据流，走偏好端点）。
+// enabled 取本人有效值（未手动选择时等于站点默认）；userSet 标记是否本人显式设置过。
+const context = reactive({ loading: false, busy: false, error: '', enabled: false, siteDefault: undefined, userSet: false });
+async function loadContext() {
+  if (context.loading || context.busy) return;
+  context.loading = true; context.error = '';
+  try {
+    const prefs = await getAiPreferences();
+    if (prefs.contextSummaryModelEnabled === undefined) throw new Error('当前服务版本不支持该开关');
+    context.enabled = prefs.contextSummaryModelEnabled === true;
+    context.siteDefault = prefs.contextSummarySiteDefault;
+    context.userSet = prefs.contextSummaryUserSet === true;
+  } catch (error) { context.error = error?.message || '上下文设置读取失败'; }
+  finally { context.loading = false; }
+}
+function openContext() { tab.value = 'context'; loadContext(); }
+async function setContextSummary(value) {
+  if (context.busy) return;
+  context.busy = true; context.error = '';
+  const previous = context.enabled;
+  context.enabled = value === true;
+  try {
+    const prefs = await putAiPreference(undefined, undefined, value === true);
+    context.enabled = prefs.contextSummaryModelEnabled === true;
+    context.siteDefault = prefs.contextSummarySiteDefault;
+    context.userSet = true;
+  } catch (error) {
+    context.enabled = previous;
+    context.error = error?.message || '上下文设置保存失败';
+  } finally { context.busy = false; }
+}
+// 2026-11-19：站点默认层写入（全站）。本人层的显式选择不受站点默认改动影响，
+// 因此这里只回填 siteDefault，不改动 context.enabled / userSet。
+async function setSiteContextSummary(value) {
+  if (context.busy) return;
+  context.busy = true; context.error = '';
+  const previous = context.siteDefault;
+  context.siteDefault = value === true;
+  try {
+    const prefs = await putAiSiteContextSummary(value === true);
+    context.siteDefault = prefs.contextSummarySiteDefault === true;
+    context.enabled = prefs.contextSummaryModelEnabled === true;
+  } catch (error) {
+    context.siteDefault = previous;
+    context.error = error?.message || '站点默认保存失败';
+  } finally { context.busy = false; }
+}
 const isDisabled = path => state.data?.disabledMemories.includes(path);
 const filteredMemories = computed(() => state.memories.filter(item => !search.value.trim() || `${item.title} ${MEMORY_TYPES[item.type]}`.toLocaleLowerCase().includes(search.value.trim().toLocaleLowerCase())));
 const profileItems = category => state.data.profile.items.filter(item => item.category === category);

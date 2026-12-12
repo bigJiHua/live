@@ -58,15 +58,22 @@ const TRACE_FILTERS = [
   { value: 'err', label: '仅错误' },
   { value: 'tool', label: '工具' },
   { value: 'gate', label: '门控' },
+  { value: 'summary', label: '上下文摘要' },
 ];
 const filteredRows = computed(() => filter.value === 'all' ? rows.value :
-  rows.value.filter(row => filter.value === 'err' ? row.status === 'error' : row.phase === filter.value));
+  rows.value.filter(row => filter.value === 'err' ? row.status === 'error'
+    : filter.value === 'summary' ? row.lane === 'v3-summary' : row.phase === filter.value));
 
 const PHASE_LABELS = { provider: 'AI 调用', tool: '工具', gate: '门控拦截', preview: '预览', meta: '辅助', commit: '入账',
   run: '运行', claim: '认领', 'tool-recovery': '工具恢复', 'query-evidence-recovery': '证据恢复', 'language-recovery': '语言恢复',
   'grounded-done': '生成完成', 'admission-wait': '排队', 'audit-write': '审计写入', 'settings-warmup': '设置恢复', 'conversation-activity-prune': '会话清理',
-  'numeric-recovery': '数字恢复', 'numeric-tool-limit': '工具超限', 'refresh': '画像刷新', 'v3-http': 'HTTP 错误' };
-function phaseLabel(row) { return PHASE_LABELS[row.phase] || row.phase; }
+  'numeric-recovery': '数字恢复', 'numeric-tool-limit': '工具超限', 'refresh': '画像刷新', 'v3-http': 'HTTP 错误',
+  'output-recovery': '输出恢复', 'web_search': '联网搜索', 'v4-capture': 'V4 记账',
+  'ask-issue': '澄清出卡', 'ask-resolve': '澄清作答' };
+function phaseLabel(row) {
+  if (row.lane === 'v3-summary') return row.phase === 'provider' ? '摘要调用' : '摘要后台';
+  return PHASE_LABELS[row.phase] || row.phase;
+}
 function shortTime(value) {
   const d = new Date(value);
   return isNaN(d) ? '' : `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;

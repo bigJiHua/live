@@ -36,6 +36,9 @@ export function useAssistantController({ services, route, router }) {
     artifacts = useAssistantArtifacts(options({
       bottom: viewport.bottom, finishActivities: activities.finishActivities,
       finishTurn: (...args) => journal.finishTurn(...args),
+      sendBusinessContinuation: (text, continuation) => turn.send(text, { continuation }),
+      sendAskAnswer: (text, askAnswer) => turn.send(text, { askAnswer }),
+      openGrantDialog: entry => authorization.openGrantDialog(entry),
     }));
     authorization = useAssistantAuthorization(options({
       retryTurn: (...args) => turn.retryTurn(...args), finishTurn: (...args) => journal.finishTurn(...args),
@@ -47,24 +50,27 @@ export function useAssistantController({ services, route, router }) {
       journalTurn: (...args) => journal.journalTurn(...args),
       settleTurn: (...args) => journal.settleTurn(...args), finishTurn: (...args) => journal.finishTurn(...args),
       applyFinancialFields: artifacts.applyFinancialFields, applyBusinessReply: artifacts.applyBusinessReply,
-      recoverPendingTask: artifacts.recoverPendingTask,
+      recoverPendingTask: entry => Promise.all([artifacts.recoverPendingTask(entry), artifacts.recoverBusinessContinuation(entry)]),
       pushActivity: activities.pushActivity, trackStage: activities.trackStage,
       trackTool: activities.trackTool, trackReasoning: activities.trackReasoning,
       trackReasoningStatus: activities.trackReasoningStatus, sealReasoningStatus: activities.sealReasoningStatus,
       trackReasoningDelta: activities.trackReasoningDelta, clearLiveReasoning: activities.clearLiveReasoning,
       sealActivities: activities.sealActivities, openGrantDialog: authorization.openGrantDialog,
+      kickSyncPolling: () => sync.startSyncPolling(),
     }));
     journal = useAssistantJournal(options({
       stopSyncPolling: (...args) => sync.stopSyncPolling(...args),
       startSyncPolling: (...args) => sync.startSyncPolling(...args), refreshGrant: authorization.refreshGrant,
       resizeInput: viewport.resizeInput, bottom: viewport.bottom,
       applyReceipt: turn.applyReceipt, startReceiptPoll: turn.startReceiptPoll,
+      attachLiveTurn: entry => turn.reattachTurn(entry),
     }));
     sync = useAssistantSync(options({
       restoreBusinessHistory: journal.restoreBusinessHistory, nearBottom: viewport.nearBottom, bottom: viewport.bottom,
       invalidateRequests, stopAllPolling: turn.stopAllPolling, stopReceiptPoll: turn.stopReceiptPoll,
       settleSyncedTurn: turn.settleSyncedTurn,
       startReceiptPoll: turn.startReceiptPoll, settleTurn: journal.settleTurn,
+      attachRemoteTurn: entry => turn.reattachTurn(entry),
       clearImage: images.clearImage, releaseImages: images.releaseImages,
     }));
     conversation = useAssistantConversation(options({
@@ -100,7 +106,6 @@ export function useAssistantController({ services, route, router }) {
   return {
     ...state, ...profile, ...images, ...activities, ...viewport,
     ...artifacts, ...authorization, ...turn, ...journal, ...sync, ...conversation,
-    examples: ['今天去赵一鸣买了8.5的零食', '这个月的钱主要花在哪？', '明天下午三点提醒我拿快递'],
     initialize, dispose,
   };
 }

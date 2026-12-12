@@ -1,25 +1,35 @@
 <template>
   <section class="draft-card" :class="{ inactive: compact }" aria-label="记账草稿">
-    <div class="card-heading"><span><van-icon name="notes-o" /> 记账草稿</span><span class="status" role="status">{{ statusLabel }}</span></div>
+    <div class="card-heading">
+      <span class="heading-main">
+        <span v-if="sequence" class="draft-seq" aria-hidden="true">{{ sequence }}</span>
+        <van-icon name="notes-o" /> 记账草稿
+      </span>
+      <span class="status" role="status">{{ statusLabel }}</span>
+    </div>
     <div v-if="compact && !detailsOpen" class="compact-summary"><span>{{ draft.direction === 0 ? '支出' : '收入' }} <strong>¥ {{ draft.amount }}</strong></span><span>{{ draft.categoryName || '未选分类' }} · {{ draft.transDate }}</span></div>
-    <p v-if="compact && !detailsOpen && draft.status === 'committed'" class="compact-receipt">回执 {{ draft.committedRecordId || '' }} · <router-link class="flow-link" to="/finance/flow">在流水中查看</router-link></p>
+    <p v-if="compact && !detailsOpen && draft.status === 'committed'" class="compact-receipt">
+      回执 {{ draft.committedRecordId || '' }} · <span v-if="isEmbedded">可回到账本查看流水</span><router-link v-else class="flow-link" to="/finance/flow">在流水中查看</router-link>
+    </p>
     <template v-if="!compact || detailsOpen">
     <div class="amount"><span>{{ draft.direction === 0 ? '支出' : '收入' }}</span><strong>¥ {{ draft.amount }}</strong></div>
     <template v-if="!editing || compact">
       <dl class="fields"><div><dt>日期</dt><dd>{{ draft.transDate }}</dd></div><div><dt>分类</dt><dd>{{ draft.categoryName || '待选择' }}</dd></div><div><dt>账户</dt><dd>{{ draft.accountName || '待选择' }}</dd></div><div><dt>支付方式</dt><dd>{{ draft.payMethod || '待选择' }}</dd></div></dl>
       <p v-if="draft.remark" class="remark">{{ draft.remark }}</p>
-      <p v-if="draft.missingFields.length && !expired && draft.status !== 'discarded'" class="missing">请补齐{{ draft.missingFields.join('、') }}后核对。</p>
-      <AiFinancialCheckCard v-if="draft.status !== 'committed' && draft.status !== 'discarded'" :financial-check="financialCheck" :fields="draft" :editable="false" :disabled="locked" @recheck="refreshCheck" />
+      <p v-if="draft.missingFields.length && !expired && draft.status !== 'discarded'" class="missing">请补齐{{ draft.missingFields.join('、') }}后入账。</p>
+      <AiFinancialCheckCard v-if="draft.status !== 'committed' && draft.status !== 'discarded'" :financial-check="financialCheck" :fields="draft" :editable="false" :disabled="locked" hide-recheck />
       <p v-if="draft.reviewInvalid || financialCheck?.reviewValid === false && draft.status === 'reviewed'" class="missing">资金或风险条件已变化，请重新核对。</p>
       <div v-if="needsNewReview && financialGate.ready" class="risk-confirmation">
         <label v-if="financialGate.requiresAcknowledgement"><input v-model="riskAccepted" type="checkbox" :disabled="locked" />我已核对本笔金额、账户及上述风险提示</label>
         <label v-if="financialGate.requiresAmountConfirmation">再次输入完整金额（元）<input v-model="confirmedAmount" aria-label="再次确认草稿金额" inputmode="decimal" maxlength="20" :disabled="locked" /></label>
       </div>
       <div v-if="!expired && draft.status !== 'discarded' && draft.status !== 'committed'" class="actions">
-        <button :disabled="locked" @click="beginEdit"><van-icon name="edit" /> 修改</button>
+        <p v-if="!compact" class="draft-step">{{ !financialGate.fresh ? '先核验资金 · 不会改动账本' : '确认入账 · 确认后才会写入账本' }}</p>
         <button class="cancel" :disabled="locked" @click="act('discard')">取消草稿</button>
-        <button v-if="needsNewReview" class="primary" :disabled="locked || draft.missingFields.length > 0 || !canReview" @click="act('review')">{{ draft.status === 'reviewed' ? '重新核对' : '核对完成' }}</button>
-        <button v-if="draft.status === 'reviewed' && !needsNewReview" class="commit" :disabled="locked || !financialGate.ready" @click="commit">{{ committing ? '入账中…' : '去入账' }}</button>
+        <button :disabled="locked" @click="beginEdit"><van-icon name="edit" /> 修改</button>
+        <button v-if="!financialGate.fresh" class="primary" type="button" :disabled="locked" @click="refreshCheck">{{ busy ? '核验中…' : '重新核验' }}</button>
+        <!-- 2026-12-12：合并「核对完成」步骤——草稿卡直接显示「去入账」，点击时前端自动完成核对（服务端 review 照走）再弹二次确认框 -->
+        <button v-else class="commit" type="button" :disabled="locked || !financialGate.ready || (needsNewReview && !canReview)" @click="commit">{{ reviewing ? '核对中…' : committing ? '入账中…' : '去入账' }}</button>
       </div>
     </template>
     <form v-else class="edit-form" @submit.prevent="save">
@@ -36,7 +46,12 @@
       <div class="actions"><button type="button" :disabled="locked" @click="returnToCard">返回卡片</button><button type="submit" class="primary" :disabled="locked || editChecking || !financialGate.ready">{{ busy ? '保存中…' : editChecking ? '核验中…' : '保存修改' }}</button></div>
     </form>
     <p v-if="notice && !error && !compact" class="notice" role="status">{{ notice }}</p>
-    <div class="card-footer"><span>{{ draft.status === 'committed' ? '回执 ' + (draft.committedRecordId || '') + ' · ' : '' }}<router-link v-if="draft.status === 'committed'" class="flow-link" to="/finance/flow">在流水中查看</router-link><template v-if="draft.status !== 'committed'">{{ compact ? '未入账' : '未入账 · 核对不会改变余额' }}</template></span><span v-if="!compact">{{ display.validityLabel }}</span></div>
+    <div class="card-footer"><span>
+      <template v-if="draft.status === 'committed'">
+        回执 {{ draft.committedRecordId || '' }} · <span v-if="isEmbedded">可回到账本查看流水</span><router-link v-else class="flow-link" to="/finance/flow">在流水中查看</router-link>
+      </template>
+      <template v-else>{{ compact ? '未入账' : '未入账 · 核对不会改变余额' }}</template>
+    </span><span v-if="!compact">{{ display.validityLabel }}</span></div>
     </template>
     <button v-if="compact" class="detail-toggle" :aria-expanded="detailsOpen" @click="detailsOpen = !detailsOpen">{{ detailsOpen ? '收起详情' : '查看详情' }}<van-icon :name="detailsOpen ? 'arrow-up' : 'arrow-down'" /></button>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
@@ -50,13 +65,15 @@ import { editAiDraft, actOnAiDraft, getAiDraft, commitAiDraft, preflightAiTransa
 import { getAiDraftDisplay } from '@/utils/aiDraftState';
 import AiFinancialCheckCard from '@/components/ai/AiFinancialCheckCard.vue';
 import { getAiFinancialGate, getAiRiskAcknowledgement, getAiTransactionFields, getAiMissingTransactionFields, createAiPreflightController, aiPreflightKey } from '@/utils/aiFinancialCheck';
-const props = defineProps({ draft: { type: Object, required: true }, disabled: Boolean });
+const props = defineProps({ draft: { type: Object, required: true }, disabled: Boolean, sequence: { type: Number, default: 0 } });
+const isEmbedded = typeof window !== 'undefined' && Boolean(window.__LIVE_EMBED__);
 const emit = defineEmits(['change', 'working']);
 const editing = ref(false);
 const detailsOpen = ref(false);
 const notice = ref('');
 const busy = ref(false);
 const committing = ref(false);
+const reviewing = ref(false);
 const error = ref('');
 const clock = ref(Date.now());
 const financialCheck = ref(props.draft.financialCheck || null);
@@ -150,27 +167,40 @@ async function act(action) {
   finally { busy.value = false; emit('working', false); }
 }
 // 追加163：去入账——二次确认回显全部字段，确认后仅携带事务 ID 由后端全权入库
+// 2026-12-12：合并「核对完成」步骤——草稿卡直接显示「去入账」，未核对/需重新核对时点击会先在前端
+// 自动完成核对（资金核验与风险确认校验照走，服务端 review→commit 两阶段契约不变），随后弹二次确认框。
 async function commit() {
-  clock.value = Date.now(); if (locked.value || props.draft.status !== 'reviewed' || needsNewReview.value || !financialGate.value.ready) return;
+  clock.value = Date.now(); if (locked.value || reviewing.value || !financialGate.value.ready) return;
+  let current = props.draft;
+  if (needsNewReview.value) {
+    if (!canReview.value) return;
+    busy.value = true; reviewing.value = true; emit('working', true); error.value = ''; notice.value = '';
+    try {
+      current = await actOnAiDraft(props.draft, 'review', riskAcknowledgement.value);
+      emit('change', current);
+    } catch (exception) { await handleError(exception); return; }
+    finally { busy.value = false; reviewing.value = false; emit('working', false); }
+    if (current?.status !== 'reviewed') return;
+  }
   committing.value = true; emit('working', true);
   try {
     await showConfirmDialog({
       title: '确认入账',
-      message: `¥${props.draft.amount} ${props.draft.direction === 0 ? '支出' : '收入'} · ${props.draft.categoryName || '未分类'}\n${props.draft.accountName || '未选账户'} · ${props.draft.payMethod} · ${props.draft.transDate}\n\n入账后立即生效并计入收支统计，确认执行？`,
+      message: `¥${current.amount} ${current.direction === 0 ? '支出' : '收入'} · ${current.categoryName || '未分类'}\n${current.accountName || '未选账户'} · ${current.payMethod} · ${current.transDate}\n\n入账后立即生效并计入收支统计，确认执行？`,
       confirmButtonText: '确认入账', cancelButtonText: '再想想',
     });
   } catch { committing.value = false; emit('working', false); return; }
   committing.value = true; emit('working', true); error.value = ''; notice.value = '';
   try {
-    const committed = await commitAiDraft(props.draft);
+    const committed = await commitAiDraft(current);
     emit('change', committed);
   } catch (exception) {
     error.value = exception?.message || '入账失败，请重试';
     try {
-      const previousVersion=props.draft.version;
-      const current = await getAiDraft(props.draft.id);
-      financialCheck.value = current.financialCheck || null; emit('change', current);
-      if (current.version !== previousVersion) error.value = '草稿状态已变化，已加载最新版本。';
+      const previousVersion = current.version;
+      const refreshed = await getAiDraft(current.id);
+      financialCheck.value = refreshed.financialCheck || null; emit('change', refreshed);
+      if (refreshed.version !== previousVersion) error.value = '草稿状态已变化，已加载最新版本。';
     } catch { clock.value = Date.now(); }
   }
   finally { committing.value = false; emit('working', false); }
@@ -180,6 +210,7 @@ onBeforeUnmount(() => { live = false; clearInterval(timer); editChecks.dispose()
 </script>
 
 <style scoped>
+.draft-step{flex-basis:100%;margin:0;color:var(--theme-text-secondary);font-size:12px;line-height:1.5}
 .draft-card{margin-top:var(--ai-card-gap,6px);padding:var(--ai-card-padding,10px);border:1px solid var(--theme-border);border-radius:10px;background:var(--theme-bg-secondary);min-width:0;font-size:var(--ai-body-size,11px);line-height:1.55}
 button,input,select,textarea,summary,a{font:inherit}
 button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible,a:focus-visible{outline:2px solid var(--van-primary-color);outline-offset:2px}
@@ -193,6 +224,8 @@ input[type=checkbox]{width:18px;height:18px;min-height:0;padding:0;accent-color:
 
 .card-heading{display:flex;justify-content:space-between;align-items:center;gap:var(--ai-card-gap,6px);font-size:var(--ai-title-size,11px)}
 .card-heading>span{min-width:0;overflow-wrap:anywhere}.card-heading .van-icon{color:var(--van-primary-color);margin-right:3px}
+.card-heading .heading-main{display:inline-flex;align-items:center;min-width:0}
+.card-heading .draft-seq{display:inline-grid;place-items:center;flex-shrink:0;width:18px;height:18px;margin-right:4px;border-radius:6px;background:var(--van-primary-color);color:#fff;font-size:9px;font-weight:600;line-height:1;font-variant-numeric:tabular-nums}
 .status{flex-shrink:0;font-size:var(--ai-label-size,10px);background:var(--van-primary-color-light);color:var(--van-primary-color);padding:2px 5px;border-radius:5px;white-space:nowrap}
 .amount{display:flex;align-items:baseline;gap:var(--ai-card-gap,6px);margin:var(--ai-card-gap,6px) 0}.amount span{color:var(--theme-text-secondary);font-size:var(--ai-label-size,10px)}
 .amount strong{font-size:var(--ai-money-size,22px);font-weight:650;line-height:1.25;font-variant-numeric:tabular-nums;min-width:0;overflow-wrap:anywhere}
@@ -201,7 +234,7 @@ input[type=checkbox]{width:18px;height:18px;min-height:0;padding:0;accent-color:
 .remark,.missing,.notice,.error{font-size:var(--ai-body-size,11px);line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere;margin:var(--ai-card-gap,6px) 0 0}
 .remark{color:var(--theme-text-secondary)}.missing,.notice{color:var(--van-primary-color)}.error{color:var(--van-danger-color)}
 .actions .commit{background:var(--van-success-color,#07c160);border-color:var(--van-success-color,#07c160);color:#fff}
-.actions .cancel{background:transparent;border-color:transparent;color:var(--theme-text-secondary)}
+.actions .cancel{margin-right:auto;background:transparent;border-color:transparent;color:var(--theme-text-secondary)}
 .committed-badge{display:inline-flex;align-items:center;gap:4px;background:var(--van-success-color,#07c160);color:#fff;border-radius:7px;padding:5px 9px;font-size:var(--ai-body-size,11px)}
 .committed-badge .van-icon{font-size:12px}.flow-link{color:var(--van-primary-color);text-decoration:none}
 .card-footer{display:flex;flex-wrap:wrap;justify-content:space-between;gap:3px var(--ai-card-gap,6px);border-top:1px solid var(--theme-border);margin-top:var(--ai-card-gap,6px);padding-top:var(--ai-card-gap,6px);font-size:var(--ai-label-size,10px);color:var(--theme-text-secondary);line-height:1.5}

@@ -60,6 +60,17 @@ export function getAiMissingTransactionFields(value = {}, choices = {}) {
   return missing;
 }
 
+// 展示层金额统一：finite 数值固定两位小数（3.8 → 3.80），非数值原样返回。
+export function formatAiMoney(value) {
+  return Number.isFinite(Number(value)) && value !== '' && value != null ? Number(value).toFixed(2) : value;
+}
+
+// 金额 + 币种展示：CNY 用 ¥ 前缀，其他币种保持 `CUR 3.80` 形式。
+export function formatAiMoneyWithCurrency(value, currency) {
+  const amount = formatAiMoney(value);
+  return amount == null ? '' : currency === 'CNY' ? `¥ ${amount}` : `${amount} ${currency || 'CNY'}`;
+}
+
 export function validateAiFinancialEnvelope(value, required = false) {
   if (!isObject(value)) fail();
   if (value.financialCheck != null) validateAiFinancialCheck(value.financialCheck);
@@ -73,10 +84,16 @@ export function validateAiFinancialEnvelope(value, required = false) {
   return value;
 }
 
+// 候选窗口上限（2026-11-25 审计修复 N1）：必须与后端 `readRepository.choices` 的
+// ACCOUNT_LIMIT(100) / CATEGORY_LIMIT(501) 一致 —— 此前前端硬顶 100，用户分类在 101~501
+// 区间时「后端给得出、前端协议失败」，且文案看不出是分类太多。
+export const PREFLIGHT_CHOICE_LIMITS = { accounts: 100, categories: 501 };
+
 export function validateAiTransactionPreflight(value) {
   validateAiFinancialEnvelope(value, true);
   if (value.contractVersion !== 2 || !isObject(value.fields) || !isObject(value.choices) ||
-      !['accounts', 'categories'].every(key => Array.isArray(value.choices[key]) && value.choices[key].length <= 100)) fail();
+      !['accounts', 'categories'].every(key => Array.isArray(value.choices[key]) &&
+        value.choices[key].length <= PREFLIGHT_CHOICE_LIMITS[key])) fail();
   getAiTransactionFields(value.fields);
   for (const key of ['accounts', 'categories']) for (const choice of value.choices[key]) {
     if (!isObject(choice) || !isText(choice.id, 160) || !choice.id || !isText(choice.name, 200)) fail();

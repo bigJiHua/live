@@ -1,11 +1,15 @@
+import { sanitizeAiBusinessContinuation, validateAiBusinessContinuationSelection } from '../../../../utils/aiBusinessContinuation.js';
+import { deriveAiAskUserStatus } from '../../../../utils/aiBusinessContract.js';
+import { aiUsageScale } from '../../../../utils/aiUsageDisplay.js';
+
 // Business artifacts keep their identity, version and local draft receipt guards.
 // This compatibility module also retains candidate actions for future card wiring.
 export function useAssistantArtifacts({ state, services, runtime, actions }) {
-  const { messages, conversationId, transferBusy, draftBusy, cardWork } = state;
+  const { messages, conversationId, transferBusy, draftBusy, cardWork, aiMode, pendingTargetIndex } = state;
   const { createAiTransactionDraft, cancelAiTransactionCandidate, getAiTransactionCandidate,
     getAiLocalDraftReceipt, getAiDraft, getAiFinancialGate, createAiRequestId,
-    getAiPendingTransaction, resumeAiPendingTransaction } = services;
-  const { bottom, finishTurn, finishActivities } = actions;
+    getAiPendingTransaction, resumeAiPendingTransaction, getAiBusinessContinuation, confirmAiCapture } = services;
+  const { bottom, finishTurn, finishActivities, sendBusinessContinuation, sendAskAnswer, openGrantDialog } = actions;
   // A conversation boundary releases this action even if its request ignores
   // cancellation; a late result/finally cannot own the next action's locks.
   let candidateRun = null;
@@ -52,7 +56,16 @@ export function useAssistantArtifacts({ state, services, runtime, actions }) {
       inputCandidate: result.inputCandidate || null, financialCheck: result.financialCheck || null,
       financialChoices: result.financialChoices || null, financialClosed: Boolean(result.draft), toolTrace: result.toolTrace || [], promptVersion: result.promptVersion || null,
       operationOutcome: result.operationOutcome || null });
+    entry.semanticSummary = result.semanticSummary || null;
     entry.pendingTask = result.pendingTask || null;
+    entry.askUser = result.askUser || null;
+    entry.captureCard = result.captureCard || null;
+    entry.businessContinuation = sanitizeAiBusinessContinuation(result.businessContinuation, { conversationId: result.conversationId });
+    entry.businessContinuationUnavailable = false;
+    // A newer snapshot/tombstone hides old choices but never rewrites old evidence.
+    if (entry.businessContinuation) for (const other of messages.value) if (other !== entry &&
+        other.businessContinuation?.taskId === entry.businessContinuation.taskId &&
+        other.businessContinuation.revision > entry.businessContinuation.revision) entry.businessContinuationUnavailable = true;
     entry.pendingTaskClosed = false;
     entry.pendingTaskUnavailable = false;
     entry.businessArtifactId = result.draft?.id || result.inputCandidate?.sourceCandidateId || result.inputCandidate?.id || null;
@@ -64,8 +77,10 @@ export function useAssistantArtifacts({ state, services, runtime, actions }) {
     delete entry.receiptNotice;
     // 思考只来自成功终态后核验过的reasoning事件，不读取未定义的result.thinking。
     entry.thinking = entry.thinking || '';
-    entry.usage = result.request?.usage || null;
-    finishActivities(entry, entry.usage);
+    const usageScale = aiUsageScale(result.request);
+    entry.usage = usageScale.usage || null;
+    entry.context = usageScale.context || null;
+    finishActivities(entry, entry.usage, entry.context);
     if (entry.turn) { entry.turn.state = 'completed'; entry.turn.preview = null; }
     applyFinancialFields(entry, result);
     if (entry.proposal) {
@@ -105,8 +120,153 @@ export function useAssistantArtifacts({ state, services, runtime, actions }) {
   function financialInputOpen(entry) { return !entry.draft && !entry.financialClosed &&
     !['discarded','expired','failed','consumed'].includes(entry.inputCandidate?.status) &&
     Boolean(entry.inputCandidate || entry.financialCheck) && (!entry.turn?.preview || entry.turn.state === 'needs_input'); }
+  function businessContinuationVisible(entry) {
+    const task = entry.businessContinuation;
+    if (!task || entry.role !== 'assistant' || entry.pending || entry.turn?.state === 'uncertain' ||
+        task.conversationId !== conversationId.value || ['cleared', 'completed'].includes(task.status)) return false;
+    const index = messages.value.indexOf(entry);
+    return !messages.value.some((other, position) => other !== entry &&
+      (other.businessContinuation?.taskId === task.taskId && (other.businessContinuation.revision > task.revision ||
+        other.businessContinuation.revision === task.revision && position > index) || position > index &&
+        Object.hasOwn(other, 'businessContinuation') && (!other.businessContinuation || other.businessContinuation.taskId !== task.taskId)));
+  }
+  function selectBusinessContinuation(entry, selection) {
+    const id = conversationId.value, task = entry.businessContinuation;
+    if (!currentEntry(entry, id) || transferBusy.value || draftBusy.value || entry.businessContinuationUnavailable ||
+        !businessContinuationVisible(entry) || !task || !['awaiting_selection', 'awaiting_input'].includes(task.status) ||
+        task.expiresAt <= Date.now() || !sendBusinessContinuation) return;
+    const checked = validateAiBusinessContinuationSelection(selection);
+    if (checked.taskId !== task.taskId || checked.revision !== task.revision) return;
+    const item = task.items.find(member => member.itemId === checked.itemId);
+    if (!item || !['remaining', 'needs_input', 'prepared'].includes(item.status) ||
+        task.items.some(member => member.status === 'prepared' && member.itemId !== item.itemId)) return;
+    return sendBusinessContinuation(item.status === 'prepared' ? '读取这项预算的原待核对草稿' : `准备预算分项：${item.fields.title}，只生成待核对草稿，不自动提交。`, checked);
+  }
+  async function recoverBusinessContinuation(entry) {
+    const id = conversationId.value, requestId = entry.requestId;
+    if (!getAiBusinessContinuation || !id || !currentEntry(entry, id) || entry.turn?.state !== 'failed') return;
+    try {
+      const result = await getAiBusinessContinuation(id);
+      if (!currentEntry(entry, id) || entry.requestId !== requestId || entry.turn?.state !== 'failed') return;
+      const latest = sanitizeAiBusinessContinuation(result.businessContinuation, { conversationId: id });
+      const newest = messages.value.filter(item => item.businessContinuation?.taskId === latest?.taskId)
+        .reduce((revision, item) => Math.max(revision, item.businessContinuation.revision), 0);
+      if (latest && latest.revision < newest) return;
+      entry.businessContinuation = latest; entry.businessContinuationUnavailable = false;
+    } catch { /* Failure keeps original receipt controls; no POST is retried. */ }
+  }
+  // 澄清反问卡（PLAN_AI_CLARIFY_20261121）：展示态在端上重派生——其后用户行带 askAnswer
+  // 标记=resolved（端点/普通轮闭环），其后有任何用户行=acknowledged（自由回复），过期=expired。
+  function deriveAskUser(entry) {
+    const card = entry.askUser;
+    if (!card || entry.role !== 'assistant' || !messages.value.includes(entry)) return null;
+    const index = messages.value.indexOf(entry);
+    const later = messages.value.slice(index + 1);
+    return deriveAiAskUserStatus(card, {
+      answered: later.some(item => item.role === 'user' && item.askAnswer?.askId === card.askId),
+      replied: later.some(item => item.role === 'user'),
+    });
+  }
+  function askUserVisible(entry) {
+    if (!entry.askUser || entry.role !== 'assistant' || entry.pending || entry.turn?.state === 'uncertain') return false;
+    const index = messages.value.indexOf(entry);
+    // 只有最新一张卡展示；旧卡被新卡取代（连问会出新卡）。
+    return !messages.value.slice(index + 1).some(item => item.role === 'assistant' && item.askUser);
+  }
+  function resolveAskUser(entry, answer) {
+    const id = conversationId.value, card = entry.askUser;
+    if (!currentEntry(entry, id) || transferBusy.value || draftBusy.value || !card || !sendAskAnswer) return;
+    if (askUserVisible(entry) !== true || deriveAskUser(entry)?.status !== 'open' || card.expiresAt <= Date.now()) return;
+    const option = answer?.optionId != null ? card.options.find(item => item.id === answer.optionId) : null;
+    if (answer?.optionId != null && !option) return;
+    let freeText = null;
+    if (answer?.freeText != null) {
+      if (card.allowFreeText !== true) return;
+      freeText = String(answer.freeText).trim();
+      if (!freeText || freeText.length > 300) return;
+    }
+    const marker = { askId: card.askId, ...(option ? { optionId: option.id } : {}), ...(freeText != null ? { freeText } : {}) };
+    return sendAskAnswer(`回答澄清提问：${option ? option.label : freeText}`, marker);
+  }
+  // 记账确认卡（PLAN_AI_V4_CHAT_CAPTURE_20261122）：只有最新一张 open 卡可操作；确认后
+  // 本地置 confirmed（隐藏卡片），由其后 draft 卡承载确认事实。旧卡/确认卡不渲染。
+  function captureCardProgress(entry) {
+    const card = entry.captureCard;
+    const preparedIndexes = new Set(entry.capturePreparedIndexes || []);
+    let fields = null, cursor = -1;
+    for (const item of messages.value) {
+      const saved = item.captureConfirmation;
+      if (!saved || saved.captureId !== card?.captureId || saved.conversationId !== card.conversationId ||
+          saved.fields.length !== card.transactions.length) continue;
+      preparedIndexes.add(saved.index);
+      if ((item.messageId || 0) >= cursor) { fields = saved.fields; cursor = item.messageId || 0; }
+    }
+    return { fields, indexes: [...preparedIndexes].sort((left, right) => left - right) };
+  }
+  function captureCardVisible(entry) {
+    if (!entry.captureCard || entry.role !== 'assistant' || entry.pending || entry.turn?.state === 'uncertain') return false;
+    if (entry.captureCard.status !== 'open') return false;
+    const progress = captureCardProgress(entry);
+    if (progress.indexes.length) return progress.indexes.length < entry.captureCard.transactions.length;
+    const index = messages.value.indexOf(entry);
+    return !messages.value.slice(index + 1).some(item => item.role === 'assistant' && item.captureCard);
+  }
+  async function confirmCapture(entry, fieldsList) {
+    const id = conversationId.value, card = entry.captureCard;
+    if (!currentEntry(entry, id) || transferBusy.value || draftBusy.value || !card || card.status !== 'open'
+        || !Array.isArray(fieldsList) || !fieldsList.length || !confirmAiCapture) return;
+    if (captureCardVisible(entry) !== true) return;
+    const run = beginCandidateAction(entry), current = () => candidateRun === run && currentEntry(entry, id);
+    entry.financialError = '';
+    entry.captureConfirming = true;
+    try {
+      // 2026-11-23：卡片级请求号（幂等）——优先用服务端下发的 captureId（同一张卡片在
+      // 刷新/重登后仍是同一个号），回执重放保护据此挡住重复草稿。
+      entry.captureRequestId ||= card.captureId || createAiRequestId();
+      const data = await confirmAiCapture(fieldsList, id, aiMode?.value, entry.captureRequestId, card.captureId);
+      if (!current()) return;
+      if (!Array.isArray(data?.results) || data.results.length !== fieldsList.length ||
+          data.results.some(item => !item?.draft?.id || !Number.isSafeInteger(item.draft.version) || item.draft.version < 1))
+        throw new Error('草稿回执不完整，确认卡已保留；请保持原字段重试或查看聊天中的草稿。');
+      const cards = data.results.map(item => ({ draft: item.draft }));
+      entry.captureCard = { ...card, status: 'confirmed' };
+      entry.capturePreparedIndexes = [];
+      entry.financialClosed = true; entry.text = '';
+      if (cards[0].draft?.conversationId) conversationId.value = cards[0].draft.conversationId;
+      const localDrafts = cards.map(item => item.draft).filter(draft => !messages.value.some(item => item !== entry && item.draftId === draft.id));
+      entry.draft = localDrafts[0] || null; entry.draftId = entry.draft?.id || null;
+      if (entry.turn) { entry.turn.state = 'completed'; entry.turn.preview = null; }
+      if (localDrafts.length > 1) entry.pendingDrafts = localDrafts;
+    } catch (error) {
+      if (!current()) return;
+      const progress = error?.captureProgress;
+      if (progress?.total === fieldsList.length && Array.isArray(progress.preparedIndexes)
+          && progress.preparedIndexes.every(index => Number.isInteger(index) && index >= 0 && index < fieldsList.length))
+        entry.capturePreparedIndexes = [...new Set([...(entry.capturePreparedIndexes || []), ...progress.preparedIndexes])];
+      // 2026-11-23：授权失效（换过接入商/会话过期）→ 就地弹授权卡，授权成功后自动重试确认。
+      // 此前用户只能看到 403 报错，卡在"选不明白"的体验里。
+      // authorizationRequest 带上（含 access='operate'）→ 授权卡按写入级档位申请，
+      // 否则授权成功也可能只拿到 read 档、确认仍然被拒。
+      if (error?.code === 'AI_GRANT_REQUIRED' || error?.code === 'AI_DOMAIN_NOT_GRANTED') {
+        entry.financialError = error?.message || '需要重新授权后才能生成草稿。';
+        if (typeof openGrantDialog === 'function') {
+          openGrantDialog({ retryAction: () => confirmCapture(entry, fieldsList), requiredAccess: 'operate',
+            reason: '把这张记账卡转成待核对草稿。', authorizationRequest: error?.authorizationRequest || null });
+          return;
+        }
+      }
+      entry.financialError = error?.kind === 'network' ? '未收到确认结果。请保持原字段，用这张卡重试，不要另发同一笔。'
+        : error?.message || '确认未完成，卡片仍在，请稍后重试。';
+    } finally {
+      entry.captureConfirming = false;
+      if (finishCandidateAction(run) && currentEntry(entry, id)) await bottom();
+    }
+  }
   function pendingTaskVisible(entry) {
-    if (!entry.pendingTask || entry.pendingTaskClosed || entry.draft || entry.pending || entry.turn?.state === 'uncertain' || financialInputOpen(entry)) return false;
+    // 2026-11-22 负责人需求：续接核对卡/草稿卡在原 pending 卡所在消息内展开——pending 卡与
+    // 核对卡（financialInputOpen）同 entry 共存（多笔滑动选笔），不再互斥隐藏；draft 落地且
+    // 还有未完成笔时 pending 卡继续显示（滑动切下一笔）。旧 draft 单值互斥条件移除。
+    if (!entry.pendingTask || entry.pendingTaskClosed || entry.pending || entry.turn?.state === 'uncertain') return false;
     if (entry.pendingTask.items.every(item => entry.pendingCompletedIndices?.includes(item.index))) return false;
     const index = messages.value.indexOf(entry);
     return entry.pendingTaskMember || !messages.value.slice(index + 1).some(item => item.pendingTask?.taskId === entry.pendingTask.taskId && !item.pendingTaskMember && !item.pendingTaskClosed);
@@ -132,26 +292,28 @@ export function useAssistantArtifacts({ state, services, runtime, actions }) {
     const run = beginCandidateAction(entry), current = () => candidateRun === run && currentEntry(entry, id) && entry.pendingTask?.taskId === task.taskId;
     entry.financialError = '';
     try {
+      // 2026-11-22（负责人指示"补充必须绑定到指定的那一笔"）：用户点了哪一笔，就把那一笔
+      // 记成当前目标；随后在聊天里补的任何信息都并进这一笔（服务器按 pendingItemIndex 绑定）。
+      if (pendingTargetIndex && Number.isInteger(itemIndex)) pendingTargetIndex.value = {
+        conversationId: id, taskId: task.taskId, revision: task.revision, itemIndex,
+      };
       const result = await resumeAiPendingTransaction({ conversationId: id, taskId: task.taskId, revision: task.revision, itemIndex });
       if (!current()) return;
-      let target = entry;
-      if (task.items.length > 1 && !entry.pendingTaskMember) {
-        const id = result.inputCandidate?.id || result.inputCandidate?.sourceCandidateId;
-        target = messages.value.find(item => id && candidateId(item) === id) || messages.value.find(item => result.draft && item.draft?.id === result.draft.id);
-        if (!target) {
-          messages.value.push({ id: runtime.nextId(), role: 'assistant', text: '', pendingTaskMember: true,
-            pendingTask: { ...(result.pendingTask || task), items: task.items.filter(item => item.index === itemIndex) } });
-          target = messages.value[messages.value.length - 1];
-        }
-        entry.pendingTask = result.pendingTask || task;
+      // 2026-11-22 负责人需求：续接出的核对卡/草稿一律在原 pending 卡所在消息内展开，
+      // 不再往消息流插 pendingTaskMember 成员卡（多笔与单笔同构，target 恒为原 entry）。
+      applyFinancialFields(entry, result);
+      entry.pendingTaskUnavailable = false; entry.pendingTaskClosed = false;
+      entry.financialChoices = result.choices || result.financialChoices || {};
+      if (result.draft) {
+        // 续接出的草稿进 pendingDrafts 在原消息内累积渲染（AiDraftCard 自治提交按卡片自己的 draft 走）；
+        // 不写 entry.draft——多笔时核对卡要继续为下一笔打开（financialInputOpen 要求 !entry.draft）。
+        entry.pendingDrafts = [...(entry.pendingDrafts || []).filter(item => item.id !== result.draft.id), result.draft];
+        completePendingItem(task.taskId, itemIndex);
+        entry.financialClosed = Boolean(entry.pendingTaskClosed);
       }
-      applyFinancialFields(target, { ...result, ...(target.pendingTaskMember ? { pendingTask: { ...(result.pendingTask || task), items: task.items.filter(item => item.index === itemIndex) } } : {}) });
-      target.pendingTaskUnavailable = false; target.pendingTaskClosed = false;
-      target.financialClosed = Boolean(result.draft); target.financialChoices = result.choices || result.financialChoices || {};
-      if (result.draft) { target.draft = result.draft; target.draftId = result.draft.id; completePendingItem(task.taskId, itemIndex); }
-      else { target.inputCandidate = result.inputCandidate; target.localDraftStatus = ''; delete target.localDraftRequestId; }
-      if (target.turn) { target.turn.state = result.draft ? 'completed' : 'needs_input'; target.turn.preview = null; }
-      target.error = false; target.text = '';
+      else { entry.inputCandidate = result.inputCandidate; entry.localDraftStatus = ''; delete entry.localDraftRequestId; }
+      if (entry.turn) { entry.turn.state = result.draft ? 'completed' : 'needs_input'; entry.turn.preview = null; }
+      entry.error = false; entry.text = '';
     } catch (error) {
       if (current()) entry.financialError = error?.message || '待补状态尚未确认，请稍后重新读取。';
       if (current() && getAiPendingTransaction && ['AI_PENDING_CONFLICT', 'AI_PENDING_ENDED'].includes(error?.code)) {
@@ -164,6 +326,13 @@ export function useAssistantArtifacts({ state, services, runtime, actions }) {
         } catch { /* A rejected recovery never starts another POST. */ }
       }
     } finally { if (finishCandidateAction(run) && currentEntry(entry, id)) await bottom(); }
+  }
+  // 续接草稿卡的 actOnAiDraft 回执版本同步（卡片自治提交，父级只按 id 对齐版本）。
+  function updatePendingDraft(entry, draft) {
+    if (!currentEntry(entry, conversationId.value) || !draft?.id) return;
+    entry.pendingDrafts = (entry.pendingDrafts || [])
+      .map(item => item.id === draft.id && (item.version || 0) <= (draft.version || 0) ? draft : item);
+    if (entry.draft?.id === draft.id && (entry.draft.version || 0) <= (draft.version || 0)) entry.draft = draft;
   }
   function enableFinancialCorrection(entry) { if (entry.turn) entry.turn.state = 'needs_input'; }
   function applyFinancialCheck(entry, result) {
@@ -182,9 +351,17 @@ export function useAssistantArtifacts({ state, services, runtime, actions }) {
       const draft = await createAiTransactionDraft({ ...options, requestId: entry.localDraftRequestId,
         ...(conversationId.value ? { conversationId: conversationId.value } : {}) });
       if (!current()) return;
-      entry.draft = draft; entry.draftId = draft.id; entry.financialClosed = true; entry.text = '';
+      // 2026-11-22 负责人需求：pending 任务上下文的草稿进 pendingDrafts 在原消息内累积渲染
+      // （多笔逐笔核对：entry.draft 单值会把下一笔的核对卡关掉）；非 pending 场景维持原链。
+      if (entry.pendingTask) {
+        entry.pendingDrafts = [...(entry.pendingDrafts || []).filter(item => item.id !== draft.id), draft];
+        completePendingItem(entry.pendingTask.taskId, entry.inputCandidate?.pendingTaskIndex ?? entry.pendingTask.items[0].index);
+        entry.financialClosed = Boolean(entry.pendingTaskClosed);
+      } else {
+        entry.draft = draft; entry.draftId = draft.id; entry.financialClosed = true;
+      }
+      entry.text = '';
       entry.localDraftStatus = 'completed';
-      if (entry.pendingTask) completePendingItem(entry.pendingTask.taskId, entry.inputCandidate?.pendingTaskIndex ?? entry.pendingTask.items[0].index);
       if (draft.conversationId) conversationId.value = draft.conversationId;
       if (entry.turn) { entry.turn.state = 'completed'; entry.turn.preview = null; }
     } catch (error) { if (current()) { entry.localDraftStatus = 'uncertain'; entry.financialError = error?.message || '草稿尚未确认生成，请读取状态。不会再次请求 AI。'; } }
@@ -240,5 +417,7 @@ export function useAssistantArtifacts({ state, services, runtime, actions }) {
   return { applyBusinessReply, applyFinancialFields, setCardWorking, updateProposal, updateDraft, invalidateArtifactActions, candidateId,
     financialChoices, financialInputOpen, enableFinancialCorrection, applyFinancialCheck,
     createFinancialDraft, cancelFinancialCandidate, recoverFinancialCandidate,
-    pendingTaskVisible, recoverPendingTask, resumePendingTask };
+    pendingTaskVisible, recoverPendingTask, resumePendingTask,
+    businessContinuationVisible, selectBusinessContinuation, recoverBusinessContinuation,
+    deriveAskUser, askUserVisible, resolveAskUser, captureCardVisible, captureCardProgress, confirmCapture, updatePendingDraft };
 }

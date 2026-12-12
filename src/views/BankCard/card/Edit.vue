@@ -5,8 +5,11 @@
     <div class="card-preview" v-if="!loading && cardData.id">
       <div
         class="preview-card"
+        :class="{ 'preview-inactive': previewStatusLabel }"
         :style="{ background: `linear-gradient(135deg, ${formData.color} 0%, var(--theme-text-primary) 150%)` }"
       >
+        <!-- 状态角标：挂失 / 已注销 -->
+        <div class="preview-status-ribbon" v-if="previewStatusLabel">{{ previewStatusLabel }}</div>
         <div class="preview-bg-pattern"></div>
         
         <div class="preview-header">
@@ -333,6 +336,24 @@
         </van-cell-group>
       </div>
 
+      <!-- 重要变更（只展示重点字段，最新5条） -->
+      <div class="form-section" v-if="importantChanges.length">
+        <div class="section-title">重要变更</div>
+        <van-cell-group inset>
+          <div v-for="(change, index) in importantChanges" :key="index" class="change-item">
+            <div class="change-item-head">
+              <span class="change-item-field">{{ change.label }}</span>
+              <span class="change-item-time">{{ formatLogTime(change.time) }}</span>
+            </div>
+            <div class="change-item-body">
+              <span class="change-item-old">{{ displayLogValue(change.old) }}</span>
+              <van-icon name="arrow" class="change-item-arrow" />
+              <span class="change-item-new">{{ displayLogValue(change.new) }}</span>
+            </div>
+          </div>
+        </van-cell-group>
+      </div>
+
       <div class="submit-btn-wrap">
         <app-button
           type="primary"
@@ -352,6 +373,15 @@
           @click="onDelete"
         >
           删除卡片
+        </app-button>
+        <app-button
+          plain
+          type="default"
+          block
+          round
+          @click="goCardLogs"
+        >
+          卡片关联日志
         </app-button>
       </div>
     </app-form>
@@ -459,7 +489,7 @@
 import { ref, reactive, computed, onMounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { showConfirmDialog } from 'vant';
-import { showToast, showLoadingToast, closeToast, showFailToast } from '@/utils/toast';import { getCardDetail, updateCard, deleteCard } from '@/utils/api/card'
+import { showToast, showLoadingToast, closeToast, showFailToast } from '@/utils/toast';import { getCardDetail, updateCard, deleteCard, getCardImportantChanges, cancelCard } from '@/utils/api/card'
 import { categoryApi } from '@/utils/api/category'
 import { getAccountListByCard } from '@/utils/api/account'
 import { uploadApi } from '@/utils/api/upload'
@@ -531,6 +561,13 @@ const getCardOrgIcon = (cardOrg) => {
 
 // 计算属性
 const isCreditCard = computed(() => formData.cardType === 'credit')
+
+// 预览卡状态置灰：挂失/已注销（与列表 CardStack 口径一致）
+const previewStatusLabel = computed(() => {
+  if (formData.status === '挂失') return '挂失'
+  if (formData.status === '注销') return '已注销'
+  return ''
+})
 
 // 表单数据
 const formData = reactive({
@@ -823,6 +860,11 @@ const onMainSubConfirm = ({ selectedOptions }) => {
 const onStatusConfirm = ({ selectedOptions }) => {
   formData.status = selectedOptions[0].value
   showStatusPicker.value = false
+  if (formData.status === '挂失') {
+    showToast('挂失卡仍可继续记账，请谨慎使用')
+  } else if (formData.status === '注销') {
+    showToast('注销为敏感操作，保存时需验证 PIN')
+  }
 }
 
 const onOpenDateConfirm = ({ selectedValues }) => {
@@ -968,6 +1010,9 @@ const loadCardDetail = async () => {
     formData.feeFreeRule = data.fee_free_rule || data.feeFreeRule || ''
     formData.sourceFrom = data.source_from || data.sourceFrom || '手动'
 
+    // 重点字段变更记录（不阻塞主流程）
+    loadImportantChanges(id)
+
     // 设置银行名称显示
     const bankInfo = getBankInfo(formData.bankId)
     bankNameDisplay.value = bankInfo.name
@@ -1049,7 +1094,13 @@ const onSubmit = async () => {
       submitData.feeFreeRule = formData.feeFreeRule || ''
     }
 
-    await updateCard(cardData.value.id, submitData)
+    const isCancelling = submitData.status === '注销' && cardData.value.status !== '注销'
+    if (isCancelling) {
+      // 注销为敏感操作：走独立接口触发 PIN 验证
+      await cancelCard(cardData.value.id, submitData)
+    } else {
+      await updateCard(cardData.value.id, submitData)
+    }
 
     closeToast()
     showToast({ message: '保存成功', onClose: () => router.push(backPath.value) })
@@ -1059,6 +1110,37 @@ const onSubmit = async () => {
   } finally {
     loading.value = false
   }
+}
+
+// 重点字段变更记录（最新5条）
+const importantChanges = ref([])
+
+const formatLogTime = (value) => {
+  const ms = Number(value)
+  if (!Number.isFinite(ms) || ms <= 0) return value || ''
+  const d = new Date(ms)
+  const p = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
+}
+
+const displayLogValue = (value) => {
+  if (value === '' || value === null || value === undefined) return '未设置'
+  return String(value)
+}
+
+const loadImportantChanges = async (cardId) => {
+  try {
+    const res = await getCardImportantChanges(cardId, { limit: 5 })
+    importantChanges.value = Array.isArray(res.data) ? res.data : []
+  } catch (error) {
+    importantChanges.value = []
+  }
+}
+
+const goCardLogs = () => {
+  const id = route.query.id
+  if (!id) return
+  router.push({ path: '/card/logs', query: { cardId: id } })
 }
 
 // 删除卡片
@@ -1101,6 +1183,26 @@ onMounted(() => {
 /* 卡片预览 */
 .card-preview {
   padding: 16px;
+}
+
+/* 状态置灰（挂失/已注销） */
+.preview-card.preview-inactive {
+  filter: grayscale(0.9);
+}
+.preview-status-ribbon {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1;
+  padding: 2px 10px;
+  border-radius: 10px;
+  font-size: 11px;
+  letter-spacing: 1px;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(4px);
+  pointer-events: none;
 }
 
 .preview-card {
@@ -1326,6 +1428,49 @@ onMounted(() => {
 
 .delete-btn {
   margin-top: 0;
+}
+
+/* 重要变更 */
+.change-item {
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--theme-border);
+}
+.change-item:last-child {
+  border-bottom: none;
+}
+.change-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.change-item-field {
+  font-size: 13px;
+  color: var(--theme-text-primary);
+}
+.change-item-time {
+  font-size: 11px;
+  color: var(--theme-text-tertiary);
+}
+.change-item-body {
+  margin-top: 4px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  word-break: break-all;
+}
+.change-item-old {
+  color: var(--theme-text-secondary);
+  text-decoration: line-through;
+}
+.change-item-arrow {
+  font-size: 10px;
+  color: var(--theme-text-tertiary);
+}
+.change-item-new {
+  color: var(--theme-text-primary);
+  font-weight: 500;
 }
 
 /* 图片选择弹窗 */

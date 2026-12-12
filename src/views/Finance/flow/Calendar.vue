@@ -1037,7 +1037,7 @@ const getCompactBankLabel = (item) => {
 
 .col-items {
   height: 100%;
-  overflow-y: scroll;
+  overflow-y: auto;
 }
 
 .col-header {

@@ -33,8 +33,10 @@
               <van-icon :name="getAccountIcon(account)" size="20" color="#fff" />
             </div>
             <div class="account-info">
-              <div class="account-name">{{ account.alias }}</div>
-              <div class="account-type">{{ getAccountTypeLabel(account) }}</div>
+              <div class="account-name">{{ getVirtualAccountName(account) }}</div>
+              <div class="account-type">
+                {{ getAccountTypeLabel(account) }}<span v-if="getVirtualAccountSuffix(account)" class="account-sub">{{ getVirtualAccountSuffix(account) }}</span>
+              </div>
             </div>
           </div>
           <div class="account-right">
@@ -196,6 +198,17 @@ const getAccountTypeLabel = (account) => {
   const info = getCardBankInfo(account.card_id);
   return info.bankName || "借记卡";
 };
+
+// 别名中的括号说明（如「余额账户（微信/支付宝）」）拆到副标题行展示
+const splitVirtualAlias = (alias) => {
+  const text = String(alias || "").trim();
+  const matched = text.match(/^([^（(]+)[（(](.+)[）)]$/);
+  return matched
+    ? { name: matched[1].trim(), suffix: `（${matched[2]}）` }
+    : { name: text, suffix: "" };
+};
+const getVirtualAccountName = (account) => splitVirtualAlias(account.alias).name;
+const getVirtualAccountSuffix = (account) => splitVirtualAlias(account.alias).suffix;
 
 // 根据 bank_id 获取银行信息
 const getBankInfo = (bankId) => {
@@ -483,6 +496,11 @@ onUnmounted(() => {
 .account-info .account-type {
   font-size: 12px;
   color: var(--theme-text-tertiary);
+}
+
+.account-info .account-sub {
+  font-size: 10px;
+  margin-left: 2px;
 }
 
 .account-right {

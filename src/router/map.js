@@ -123,6 +123,12 @@ const RouterMap = [
         meta: { title: "快速登记", hideTabbar: true },
       },
       {
+        path: "finance/batch-add",
+        name: "FinanceBatchAdd",
+        component: () => import("../views/Finance/account/BatchAdd.vue"),
+        meta: { title: "批量登记", hideTabbar: true },
+      },
+      {
         path: "finance/structure",
         name: "FinanceStructure",
         component: () => import("../views/Finance/account/Structure.vue"),
@@ -394,6 +400,12 @@ const RouterMap = [
           }
         },
       },
+      {
+        path: "finance/data/deleted-card-flows",
+        name: "FinanceDataDeletedCardFlows",
+        component: () => import("../views/Finance/data/DeletedCardFlows.vue"),
+        meta: { title: "已删卡流水", hideTabbar: true },
+      },
       // 动态/日记模块
       {
         path: "diary",
@@ -544,6 +556,12 @@ const RouterMap = [
         name: "BankCardEdit",
         component: () => import("../views/BankCard/card/Edit.vue"),
         meta: { title: "编辑卡片", hideTabbar: true },
+      },
+      {
+        path: "card/logs",
+        name: "BankCardLogs",
+        component: () => import("../views/BankCard/card/Logs.vue"),
+        meta: { title: "卡片关联日志", hideTabbar: true },
       },
       {
         path: "card/flow",

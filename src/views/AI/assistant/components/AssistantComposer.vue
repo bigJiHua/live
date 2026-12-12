@@ -24,20 +24,43 @@
           <input id="ai-img-consent" v-model="consentValue" type="checkbox" :disabled="busy" />
           <span>同意将这张图片及说明发送至 {{ providerName }}，用于识别。</span>
         </label>
-        <button type="button" class="consent-remember" :disabled="busy" @click="emit('update:imageConsentRemembered', true)">本会话不再询问</button>
+        <button type="button" class="consent-remember" :disabled="busy || !imageConsent" @click="emit('update:imageConsentRemembered', true)">本会话不再询问</button>
       </div>
-      <form class="composer" @submit.prevent="emit('send')">
+      <form class="composer" @submit.prevent="submit">
         <input ref="imageFileInput" class="sr-file" type="file" accept="image/jpeg,image/png,image/webp" hidden @change="emit('select-image', $event)" />
         <textarea ref="inputArea" v-model="inputValue" aria-label="消息" rows="1" maxlength="1500"
-          :placeholder="imageAttachment ? '可补充这张图片的说明…' : '发消息，或说说这笔收支…'"
+          :placeholder="imageAttachment ? '可补充这张图片的说明…' : askPending ? '回答助手的提问，或点选上方卡片选项…' : '发消息，或说说这笔收支…'"
           :disabled="!capability?.enabled" @input="resizeInput" @keydown="onKeydown" />
+        <span v-if="modelValue.length > 1200" class="char-count" :class="{ warn: modelValue.length > 1400 }">{{ modelValue.length }}/1500</span>
         <div class="composer-bar">
           <div class="bar-group">
             <button v-if="capability?.ocrEnabled" type="button" class="bar-button attach-button" :disabled="busy || !capability?.enabled" aria-label="上传支付截图或账单图片" @click="imageFileInput?.click()"><van-icon name="photo-o" /></button>
-            <button v-if="capability?.enabled" type="button" class="bar-button pill-toggle" :class="{ on: webSearchEnabled, unavailable: !webSearchAvailable }" :disabled="busy || !webSearchAvailable" :aria-pressed="webSearchEnabled" :aria-label="webSearchAvailable ? '联网搜索' : '联网搜索（站点未配置搜索源）'" @click="emit('toggle-web-search')"><van-icon name="search" /><span class="pill-text">联网</span></button>
+            <button v-if="capability?.enabled && webSearchAvailable" type="button" class="bar-button pill-toggle" :class="{ on: webSearchEnabled }" :disabled="busy" :aria-pressed="webSearchEnabled" aria-label="联网搜索" @click="emit('toggle-web-search')"><van-icon name="search" /><span class="pill-text">联网</span></button>
           </div>
           <div class="bar-group bar-right">
-            <van-popover v-if="capability?.enabled" v-model:show="pickerVisible" placement="top-start" trigger="manual" :offset="[4, 8]">
+            <!-- 2026-11-17：模型消耗入口（模型选择左侧）。点击展开本轮的具体消耗量。
+                 placement=top 居中对准按钮：top-end 右锚会向左整块悬空，窄屏贴死屏幕左缘；
+                 点外收起走组件内 document click 监听（Vant 自带 click-away 只监听 touchstart，
+                 桌面鼠标点击不触发） -->
+            <van-popover v-if="usageRows.length" v-model:show="usageVisible" placement="top" trigger="click" :offset="[4, 0]">
+              <template #reference>
+                <button type="button" ref="usageButtonRef" class="bar-button usage-button" :disabled="busy" aria-label="查看本轮模型消耗量"><van-icon name="points" /></button>
+              </template>
+              <div ref="usagePopRef" class="usage-pop">
+                <p class="usage-pop-title">本轮模型消耗</p>
+                <div v-for="row in usageRows" :key="row.label" class="usage-pop-row">
+                  <span class="usage-pop-label">{{ row.label }}</span><span class="usage-pop-value">{{ row.value }}</span>
+                </div>
+                <!-- 2026-11-17：立即压缩——旧轮转摘要、下一轮上下文立即变小。仅当前会话且无交流状态可点。 -->
+                <div class="usage-pop-foot">
+                  <button type="button" class="usage-compact" :disabled="compactDisabled" @click="compactNow">
+                    <van-icon name="desc" /><span>{{ compactBusy ? '压缩中…' : '立即压缩' }}</span>
+                  </button>
+                  <p v-if="compactMessage" class="usage-pop-result" role="status">{{ compactMessage }}</p>
+                </div>
+              </div>
+            </van-popover>
+            <van-popover v-if="capability?.enabled" v-model:show="pickerVisible" :placement="isNarrow ? 'top-end' : 'top-start'" trigger="manual" :offset="[4, 8]">
               <template #reference>
                 <button type="button" class="bar-button model-chip" :disabled="busy" aria-label="选择模型" @click="emit('open-model-picker')"><span class="chip-text">{{ modelLabel }}</span><van-icon class="chip-caret" name="arrow-down" /></button>
               </template>
@@ -55,19 +78,20 @@
                 <div class="model-pop-foot"><button type="button" class="pop-foot-btn" @click="emit('open-settings')"><van-icon name="setting-o" /><span>模型设置</span></button></div>
               </div>
             </van-popover>
-            <span v-if="modelValue.length > 1200" class="char-count" :class="{ warn: modelValue.length > 1400 }">{{ modelValue.length }}/1500</span>
-            <button v-if="streamingActive || requestActive" type="button" class="send-button stop-button" aria-label="停止生成" @click="emit('stop')"><van-icon name="stop-circle-o" /></button>
-            <button v-else type="submit" class="send-button" :disabled="!canSend" aria-label="发送消息"><van-icon :name="busy ? 'ellipsis' : 'arrow-up'" /></button>
+            <button v-if="streamingActive || requestActive" type="button" class="send-button stop-button" aria-label="停止生成" @click="emit('stop')"><van-icon name="stop-circle-o" /><span>停止</span></button>
+            <button v-else type="submit" class="send-button" :disabled="!canSend" aria-label="发送消息"><van-icon :name="busy ? 'ellipsis' : 'arrow-up'" /><span>发送</span></button>
           </div>
         </div>
       </form>
-      <p class="composer-note"><span class="keyboard-hint">Enter 发送 · Shift + Enter 换行</span></p>
+      <p v-if="!isNarrow" class="composer-note">Enter 发送 · Shift + Enter 换行</p>
     </div>
   </footer>
 </template>
 
 <script setup>
-import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { aiUsageRows } from '@/utils/aiUsageDisplay';
+import { compactAiConversation } from '@/utils/api/ai';
 
 const props = defineProps({
   modelValue: { type: String, default: '' },
@@ -76,6 +100,7 @@ const props = defineProps({
   connectionError: { type: String, default: '' },
   settingsNotice: { type: String, default: '' },
   imageAttachment: { type: Object, default: null },
+  askPending: Boolean,
   imageBusy: Boolean,
   imageError: { type: String, default: '' },
   imageConsent: Boolean,
@@ -101,6 +126,10 @@ const props = defineProps({
   isNarrow: Boolean,
   jumpVisible: Boolean,
   jumpPending: Boolean,
+  // 2026-11-17：最近一轮的模型消耗（tokens 与上下文规模），在模型选择左侧的入口里展开明细。
+  usageStats: { type: Object, default: null },
+  // 「立即压缩」需要当前会话标识与交流状态判断。
+  conversationId: { type: String, default: '' },
 });
 const emit = defineEmits([
   'update:modelValue', 'update:imageConsent', 'update:imageConsentRemembered', 'update:modelPickerOpen',
@@ -112,6 +141,43 @@ const imageFileInput = ref(null);
 const inputValue = computed({ get: () => props.modelValue, set: value => emit('update:modelValue', value) });
 const consentValue = computed({ get: () => props.imageConsent, set: value => emit('update:imageConsent', value) });
 const pickerVisible = computed({ get: () => props.modelPickerOpen, set: value => emit('update:modelPickerOpen', value) });
+// 2026-11-17：本轮模型消耗明细（明细行构造在 utils/aiUsageDisplay，便于单测）。
+const usageVisible = ref(false);
+const usageRows = computed(() => aiUsageRows(props.usageStats));
+// 点外收起：Vant Popover 自带 click-away 只监听 touchstart（真机生效，桌面鼠标 click 不触发），
+// 补 document click 通道；面板与入口按钮内的点击经 contains 豁免。
+const usageButtonRef = ref(null);
+const usagePopRef = ref(null);
+function onDocClick(event) {
+  if (!usageVisible.value) return;
+  const target = event.target;
+  if (usagePopRef.value?.contains(target) || usageButtonRef.value?.contains(target)) return;
+  usageVisible.value = false;
+}
+onMounted(() => document.addEventListener('click', onDocClick));
+onBeforeUnmount(() => document.removeEventListener('click', onDocClick));
+
+// 2026-11-17：「立即压缩」。仅在**当前会话**（有会话标识）且**无交流状态**
+// （非生成中/请求中/传输中/初始化/连接异常）下允许点击；服务端幂等，重复点击无害。
+const compactBusy = ref(false);
+const compactMessage = ref('');
+const compactDisabled = computed(() => compactBusy.value || !props.conversationId
+  || props.busy || props.transferBusy || props.streamingActive || props.requestActive
+  || props.initializing || Boolean(props.connectionError) || !props.capability?.enabled);
+async function compactNow() {
+  if (compactDisabled.value) return;
+  compactBusy.value = true; compactMessage.value = '';
+  try {
+    const result = await compactAiConversation(props.conversationId);
+    if (result.alreadyCompacted) compactMessage.value = '本会话已压缩过，无需再次压缩。';
+    else if (result.compacted) compactMessage.value = result.reason
+      ? result.reason : `已将 ${result.compactedTurns} 轮旧对话转为摘要参考，下一轮生效，原文仍保留。`;
+    else compactMessage.value = result.reason || '本轮无需压缩。';
+    if (result.compacted && (result.coverage?.pending === true || Number(result.coverage?.pending) > 0))
+      compactMessage.value += ' 较早轮次仍在分批整理，后续对话继续补齐。';
+  } catch (error) { compactMessage.value = error?.message || '压缩未完成，请稍后重试'; }
+  finally { compactBusy.value = false; }
+}
 
 function resizeInput() {
   const element = inputArea.value;
@@ -122,28 +188,43 @@ function resizeInput() {
 function onKeydown(event) {
   if (props.isNarrow || event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return;
   event.preventDefault();
-  emit('send');
+  submit();
 }
+function submit() { if (props.canSend && !props.streamingActive && !props.requestActive) emit('send'); }
+function focusInput() { inputArea.value?.focus({ preventScroll: true }); }
 function clearFile() { if (imageFileInput.value) imageFileInput.value.value = ''; }
 watch(() => props.modelValue, () => nextTick(resizeInput));
 onMounted(resizeInput);
-defineExpose({ resizeInput, clearFile });
+defineExpose({ resizeInput, clearFile, focusInput });
 </script>
 
 <style scoped>
 button{font:inherit;cursor:pointer}button:disabled{opacity:.45;cursor:default}
 button:focus-visible{outline:2px solid var(--van-primary-color);outline-offset:2px}
-.composer-area{flex-shrink:0;position:relative;border-top:1px solid var(--theme-border);background:var(--theme-bg-primary);padding:10px 16px max(10px,env(safe-area-inset-bottom))}
-.composer-inner{max-width:712px;margin:auto}
-.composer{display:flex;flex-direction:column;border:1px solid var(--theme-border);border-radius:16px;background:var(--theme-bg-secondary);box-shadow:0 3px 14px #00000004}
+.composer-area{flex-shrink:0;position:relative;border-top:1px solid var(--theme-border);background:var(--theme-bg-primary);padding:10px 0 max(10px,env(safe-area-inset-bottom))}
+.composer-inner{box-sizing:border-box;max-width:var(--ai-layout-width,800px);margin:auto;padding:0 var(--ai-layout-gutter,16px)}
+.composer{display:flex;flex-direction:column;border:1px solid var(--theme-border);border-radius:18px;background:var(--theme-bg-secondary)}
+.composer:focus-within{border-color:var(--van-primary-color)}
 textarea{display:block;width:100%;min-width:0;min-height:40px;max-height:144px;box-sizing:border-box;padding:9px 14px;border:0;background:none;resize:none;outline:none;color:inherit;font:inherit;font-size:14px;line-height:22px}
-.composer-bar{display:flex;align-items:center;gap:6px;padding:5px 7px 7px}
+.composer-bar{display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:5px 7px 7px}
 .bar-group{display:flex;align-items:center;gap:4px;min-width:0}.bar-right{margin-left:auto}
 .bar-button{display:inline-flex;align-items:center;gap:4px;min-width:0;height:30px;padding:0 7px;border:0;border-radius:8px;background:transparent;color:var(--theme-text-secondary);font:inherit;font-size:12px;white-space:nowrap;cursor:pointer}
 .bar-button:disabled{opacity:.45;cursor:default}.bar-button .van-icon{font-size:15px}
 .chip-text{min-width:0;overflow:hidden;text-overflow:ellipsis}.chip-caret{font-size:11px;opacity:.75}
-.model-chip{max-width:180px}.pill-toggle{border-radius:999px;border:1px dashed var(--theme-border);background:transparent;box-sizing:border-box}.pill-toggle.on{border-color:var(--van-primary-color);color:var(--van-primary-color)}.pill-toggle.unavailable{opacity:.45}.pill-toggle .pill-text{font-size:12px}.attach-button{width:30px;padding:0;justify-content:center}.attach-button .van-icon{font-size:17px}
-.send-button{flex-shrink:0;display:grid;place-items:center;width:30px;height:30px;border:0;border-radius:9px;background:var(--van-primary-color);color:white;font-size:17px}.stop-button{background:var(--van-danger-color)}
+.model-chip{max-width:180px;background:var(--theme-bg-tertiary)}.pill-toggle{border-radius:999px;background:transparent}.pill-toggle.on{color:var(--van-primary-color);background:var(--van-primary-color-light)}.pill-toggle .pill-text{font-size:12px}.attach-button{width:30px;padding:0;justify-content:center}.attach-button .van-icon{font-size:17px}
+/* 2026-11-17：模型消耗入口（模型选择左侧）与消耗明细面板 */
+.usage-button{width:30px;padding:0;justify-content:center}.usage-button .van-icon{font-size:16px}
+.usage-pop{width:220px;background:var(--theme-bg-secondary);border:1px solid var(--theme-border);border-radius:12px;box-shadow:0 6px 24px rgba(0,0,0,.4);padding:8px 12px 10px}
+.usage-pop-title{margin:0 0 6px;font-size:11px;color:var(--theme-text-secondary)}
+.usage-pop-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:3px 0;font-size:11px;color:var(--theme-text-primary)}
+.usage-pop-label{color:var(--theme-text-secondary)}.usage-pop-value{font-variant-numeric:tabular-nums}
+/* 2026-11-17：立即压缩按钮与结果反馈（面板底部） */
+.usage-pop-foot{border-top:1px solid var(--theme-border);margin-top:8px;padding-top:8px}
+.usage-compact{display:flex;align-items:center;gap:5px;width:100%;justify-content:center;min-height:30px;border:1px solid var(--theme-border);border-radius:8px;background:transparent;color:var(--theme-text-primary);font:inherit;font-size:11px;cursor:pointer}
+.usage-compact:disabled{opacity:.45;cursor:default}
+.usage-compact .van-icon{font-size:13px}
+.usage-pop-result{margin:6px 0 0;font-size:10px;line-height:1.6;color:var(--theme-text-secondary);white-space:pre-wrap;overflow-wrap:anywhere}
+.send-button{flex-shrink:0;display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:36px;padding:0 12px;border:0;border-radius:10px;background:var(--van-primary-color);color:var(--theme-button-primary-text,#fff);font-size:13px}.send-button .van-icon{font-size:17px}.stop-button{background:var(--theme-bg-tertiary);color:var(--theme-text-primary);border:1px solid var(--theme-border)}
 /* 2026-11-11：加载/错误态与列表区等高（列表 max-height 190px），浮层高度恒定不再弹跳 */
 .model-note{font-size:10px;color:var(--theme-text-secondary);text-align:center;padding:10px 12px;margin:0;min-height:190px;display:flex;align-items:center;justify-content:center;box-sizing:border-box}
 /* 2026-11-11：浮层内容挂在 body 层，.chat-page 上的 --van-popover-background 够不着导致透明背景；
@@ -168,12 +249,12 @@ textarea{display:block;width:100%;min-width:0;min-height:40px;max-height:144px;b
 .attachment-preview span{display:block;font-size:10px;line-height:1.6;color:var(--theme-text-secondary);margin-top:3px}
 .attachment-preview>button:last-child{padding:6px;border:0;background:none;color:var(--theme-text-secondary)}
 .image-error{font-size:11px;line-height:1.6;color:var(--van-danger-color);margin:0 0 8px}
-.composer-note{font-size:9px;color:var(--theme-text-secondary);margin:6px 6px 0;line-height:1.5}.keyboard-hint{float:right}
+.composer-note{font-size:10px;color:var(--theme-text-secondary);margin:6px 6px 0;line-height:1.5;text-align:right}
 .connection-state{font-size:11px;line-height:1.6;color:var(--theme-text-secondary);margin:0 0 8px}.connection-state button{border:0;background:none;color:var(--van-primary-color)}
 .consent{display:flex;align-items:flex-start;gap:6px;font-size:10px;color:var(--theme-text-secondary);margin-bottom:8px;line-height:1.6}
 .consent input{accent-color:var(--van-primary-color);margin:2px 0 0}.consent .consent-main{display:flex;align-items:flex-start;gap:6px;flex:1;min-width:0;cursor:pointer}
 .consent-remember{flex-shrink:0;border:0;background:none;color:var(--van-primary-color);font:inherit;font-size:10px;padding:2px 4px;cursor:pointer;white-space:nowrap}
-.char-count{flex-shrink:0;font-size:10px;color:var(--theme-text-tertiary);font-variant-numeric:tabular-nums}.char-count.warn{color:var(--van-warning-color)}
+.char-count{align-self:flex-end;font-size:10px;color:var(--theme-text-secondary);font-variant-numeric:tabular-nums;margin:0 12px}.char-count.warn{color:var(--van-warning-color)}
 .sr-file{position:absolute;left:-9999px;top:0;width:1px;height:1px;margin:0;padding:0;border:0;overflow:hidden;opacity:0;pointer-events:none}
 .pending-jump{position:absolute;top:-28px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:4px;height:28px;padding:0 14px;border:1px solid var(--theme-border);border-radius:999px;background:var(--theme-bg-secondary);box-shadow:0 2px 8px rgba(0,0,0,.08);color:var(--van-primary-color);cursor:pointer;z-index:3}
 /* 圆点样式仅作用于 pending 占位符（裸 <i>）；van-icon 是真图标，不能被圆点化压毁 */
@@ -183,12 +264,16 @@ textarea{display:block;width:100%;min-width:0;min-height:40px;max-height:144px;b
 @keyframes pulse{50%{opacity:.25;transform:translateY(-3px)}}
 @media(max-width:600px){
   textarea{font-size:16px;line-height:22px;min-height:42px;padding:10px 12px}textarea::placeholder{font-size:13px}
-  .composer-area{padding:6px 10px max(6px,env(safe-area-inset-bottom))}.composer{border-radius:11px}
-  .composer-bar{padding:2px 4px 4px;gap:4px}.bar-group{gap:3px}.bar-button{height:34px;padding:0 6px;font-size:11px}
-  .bar-button .van-icon{font-size:15px}.attach-button .van-icon{font-size:16px}
-  .send-button{width:34px;height:34px;font-size:16px;border-radius:8px}.model-chip{max-width:140px}.composer-note{margin:0}
+  .composer-area{padding:6px 0 max(6px,env(safe-area-inset-bottom))}.composer{border-radius:14px}
+  .composer-bar{padding:2px 4px 4px;gap:5px}.bar-group{gap:4px}
+  .bar-button{height:44px;padding:0 10px;font-size:11px}
+  .bar-button .van-icon{font-size:16px}.attach-button .van-icon{font-size:18px}
+  .attach-button,.usage-button{width:44px}
+  .send-button{width:44px;height:44px;padding:0}.send-button .van-icon{font-size:19px}.send-button span{display:none}.model-chip{max-width:120px}.composer-note{display:none}
   .attachment-preview{gap:8px;padding:6px 8px;margin-bottom:6px;border-radius:9px}.attachment-preview img{width:40px;height:48px}
-  .consent{margin-bottom:6px;line-height:1.5}.keyboard-hint{display:none}.char-count{font-size:10px}
+  .consent{margin-bottom:6px;line-height:1.5}
   .consent-remember{min-height:32px;padding:4px 6px}
 }
+@media(max-width:360px){.model-chip{max-width:103px}.pill-toggle{min-width:44px;justify-content:center}.pill-text{display:none}}
+@media(prefers-reduced-motion:reduce){.pending-jump i{animation:none}}
 </style>

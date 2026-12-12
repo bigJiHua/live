@@ -4,12 +4,15 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
+    "env:check": "node tools/env-check.mjs",
+    "env:check:example": "node tools/env-check.mjs --example",
+    "test:env": "node --import ./tools/test-temp.mjs --test tools/env-check.verify.mjs",
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test:ai": "node --test tests/aiBudgetSettings.test.mjs tests/aiContract.test.mjs tests/aiBusiness.test.mjs tests/aiAgent.test.mjs tests/aiFinancialCheck.test.mjs tests/aiAuth.test.mjs tests/aiStream.test.mjs tests/aiDataset.test.mjs tests/aiErrorDiagnostics.test.mjs tests/aiChatJournal.test.mjs tests/aiConversationSync.test.mjs tests/aiAssistantUi.test.mjs tests/aiAssistantLifecycle.test.mjs tests/aiAssistantFailureOrder.test.mjs tests/aiMermaid.test.mjs tests/aiMarkdownCharts.test.mjs tests/aiLargeQuery.test.mjs tests/aiThinkingLifecycle.test.mjs tests/aiWebSearchGrantContract.test.mjs tests/aiReplyReveal.test.mjs tests/aiReplyViewport.test.mjs tests/aiPendingTask.test.mjs tests/aiPersonalization.test.mjs tests/aiPersonalizationUi.test.mjs tests/aiPersonalizationBackGuard.test.mjs",
-    "test:money": "node --test tests/money.test.mjs",
-    "test:ui": "node --test tests/uiSafety.test.mjs"
+    "test:ai": "node --import ./tools/test-temp.mjs --test tests/aiWebviewRoutes.test.mjs tests/aiBudgetSettings.test.mjs tests/aiContract.test.mjs tests/aiBusiness.test.mjs tests/aiAgent.test.mjs tests/aiFinancialCheck.test.mjs tests/aiAuth.test.mjs tests/aiStream.test.mjs tests/aiDataset.test.mjs tests/aiCardTransactionsDisplay.test.mjs tests/aiErrorDiagnostics.test.mjs tests/aiChatJournal.test.mjs tests/aiConversationSync.test.mjs tests/aiAssistantUi.test.mjs tests/aiAssistantLifecycle.test.mjs tests/aiAssistantFailureOrder.test.mjs tests/aiMermaid.test.mjs tests/aiMermaidViewer.test.mjs tests/aiMarkdownCharts.test.mjs tests/aiCitations.test.mjs tests/aiLargeQuery.test.mjs tests/aiThinkingLifecycle.test.mjs tests/aiLiveTurnResume.test.mjs tests/aiWebSearchGrantContract.test.mjs tests/aiReplyReveal.test.mjs tests/aiReplyViewport.test.mjs tests/aiPendingTask.test.mjs tests/aiDraftBatch.test.mjs tests/aiBusinessContinuation.test.mjs tests/aiSemanticTask.test.mjs tests/aiArtifactProjection.test.mjs tests/aiPersonalization.test.mjs tests/aiContextCompressionUi.test.mjs tests/aiPersonalizationUi.test.mjs tests/aiPersonalizationBackGuard.test.mjs tests/aiInterception.test.mjs tests/requestChannel429.test.mjs tests/aiAskUser.test.mjs tests/aiFastPathContract.test.mjs tests/aiCaptureCard.test.mjs",
+    "test:money": "node --import ./tools/test-temp.mjs --test tests/money.test.mjs",
+    "test:ui": "node --import ./tools/test-temp.mjs --test tests/uiSafety.test.mjs"
   },
   "dependencies": {
     "@wangeditor/editor": "^5.1.23",

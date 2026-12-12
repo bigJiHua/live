@@ -18,6 +18,7 @@ export function useAssistantConversation({ state, services, runtime, actions }) 
   let disposed = false;
   const isActive = () => !disposed && runtime.isActive();
 
+
   async function loadCapabilities() {
     if (!isActive()) return;
     const revision = ++conversationRevision;
@@ -62,6 +63,7 @@ export function useAssistantConversation({ state, services, runtime, actions }) 
         messages.value = destination.restored.map(entry => ({ ...entry, id: runtime.nextId() }));
         expectedId = destination.id;
         conversationId.value = destination.id;
+
         await appendJournal();
         if (current()) await bottom();
       }
@@ -101,7 +103,11 @@ export function useAssistantConversation({ state, services, runtime, actions }) 
         if (!current()) return;
         id = session.conversationId;
       } catch (error) {
-        if (current()) settingsNotice.value = error?.message || '新对话创建失败';
+        if (current()) {
+          const notice = error?.message || '新对话创建失败';
+          if (historyOpen.value) historyError.value = notice;
+          else settingsNotice.value = notice;
+        }
         return;
       } finally { if (valid()) chatBusy.value = false; }
     }
@@ -109,8 +115,10 @@ export function useAssistantConversation({ state, services, runtime, actions }) 
     stopAllPolling(); stopSyncPolling(); resetSyncCursor();
     releaseImages(); scrolledAway.value = false;
     conversationId.value = id;
-    messages.value = []; consent.value = false; input.value = ''; imageConsentRemembered.value = false;
+    messages.value = []; consent.value = false; imageConsentRemembered.value = false;
+    if (id === originalId) input.value = '';
     clearImage(); settingsNotice.value = '';
+    historyOpen.value = false;
     nextTick(() => { if (valid() && conversationId.value === id) resizeInput(); });
     startSyncPolling();
   }
@@ -147,6 +155,7 @@ export function useAssistantConversation({ state, services, runtime, actions }) 
       seedSyncCursor(list);
       expectedId = item.id;
       conversationId.value = item.id;
+
       clearImage(); imageConsentRemembered.value = false;
       consent.value = capability.value?.requiresConsent ? consent.value : false;
       historyOpen.value = false;
@@ -164,12 +173,16 @@ export function useAssistantConversation({ state, services, runtime, actions }) 
     const valid = () => isActive() && revision === conversationRevision;
     const current = () => valid() && originalId === conversationId.value;
     historyLoading.value = true;
+    historyError.value = '';
+    let deleteConfirmed = false;
     try {
       await showConfirmDialog({ title: '删除对话', message: `删除「${item.title}」？不可恢复。`, confirmButtonText: '删除', cancelButtonText: '取消' });
+      deleteConfirmed = true;
       if (!current()) return;
       await deleteAiConversation(item.id);
       if (!current()) return;
       if (conversationId.value === item.id) discardDraft(item.id);
+
       clearConversation(item.id);
       clearLastConversation(item.id);
       historyList.value = historyList.value.filter(entry => entry.id !== item.id);
@@ -179,8 +192,9 @@ export function useAssistantConversation({ state, services, runtime, actions }) 
         conversationId.value = undefined; messages.value = [];
         clearImage(); imageConsentRemembered.value = false;
       }
-    } catch { /* Cancellation or deletion failure keeps the list and current view. */ }
-    finally { if (valid()) historyLoading.value = false; }
+    } catch (error) {
+      if (deleteConfirmed && current()) historyError.value = error?.message || '对话删除失败，请稍后重试';
+    } finally { if (valid()) historyLoading.value = false; }
   }
 
   function initialize() { return loadCapabilities(); }

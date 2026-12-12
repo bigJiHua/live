@@ -55,6 +55,48 @@ export function deleteCard(id) {
 }
 
 /**
+ * 注销卡片（敏感操作，会触发 PIN 验证）
+ * @param {string} id - 卡片ID
+ * @param {object} data - 随注销一并保存的字段
+ */
+export function cancelCard(id, data) {
+  return request.post(`/card/${id}/cancel`, data);
+}
+
+/**
+ * 已删卡片列表（数据管理 - 已删卡流水）
+ */
+export function getDeletedCards() {
+  return request.get("/card/deleted");
+}
+
+/**
+ * 已删卡片流水明细
+ * @param {string} cardId - 已删卡片ID
+ * @param {object} params - { page?, pageSize? }
+ */
+export function getDeletedCardFlows(cardId, params) {
+  return request.get(`/card/deleted/${cardId}/flows`, { params });
+}
+
+/**
+ * 卡片操作日志（cardId 可选：不传则查询全部卡片日志）
+ * @param {object} params - { cardId?, operateType?, page?, pageSize? }
+ */
+export function getCardLogs(params) {
+  return request.get("/card/logs", { params });
+}
+
+/**
+ * 卡片重点字段变更记录（编辑页展示最新 N 条）
+ * @param {string} cardId - 卡片ID
+ * @param {object} params - { limit? }
+ */
+export function getCardImportantChanges(cardId, params) {
+  return request.get(`/card/${cardId}/log-changes`, { params });
+}
+
+/**
  * 信用卡账单 API
  * 基础路径: /api/v1/card/bill
  */

@@ -1,4 +1,5 @@
 import { nextTick } from 'vue';
+import { aiUsageTokenLabel } from '../../../../utils/aiUsageDisplay.js';
 
 export const STAGE_LABELS = {
   queued: '等待上一条 AI 请求完成', prepared: '核验授权', selecting: 'AI 选择能力',
@@ -48,9 +49,12 @@ export function useAssistantActivities({ state, services, runtime, actions }) {
     entry.activitiesOpen = entry.activitiesOpen !== true;
   }
 
-  function pushActivity(entry, label) {
+  function pushActivity(entry, label, at = Date.now()) {
+    if (typeof label !== 'string' || !label || label.length > 240) return;
+    const last = entry.activities?.at(-1);
+    if (last?.label === label && !last.done) return;
     sealActivities(entry);
-    (entry.activities || (entry.activities = [])).push({ label, at: Date.now() });
+    (entry.activities || (entry.activities = [])).push({ label, at: Number.isSafeInteger(at) ? at : Date.now() });
     startActivityTicker();
   }
 
@@ -59,7 +63,7 @@ export function useAssistantActivities({ state, services, runtime, actions }) {
     if (!stage) return;
     pushActivity(entry, stage === 'thinking' && data.model
       ? `${STAGE_LABELS.thinking} · ${data.model}`
-      : (STAGE_LABELS[stage] || 'AI 正在处理'));
+      : (STAGE_LABELS[stage] || 'AI 正在处理'), data.streamAt);
     if (hasFocusEntry()) nextTick(() => {
       if (runtime.isActive()) tryFocusSent();
     });
@@ -69,7 +73,11 @@ export function useAssistantActivities({ state, services, runtime, actions }) {
     const label = TOOL_LABELS[data?.tool];
     if (!label) return;
     const records = Number(data?.records);
-    pushActivity(entry, `读取数据 · ${label}${records > 0 ? ` · ${records} 条` : ''}`);
+    // P2（chat-demo 模式④）：服务端随 trace 下发的已清洗搜索词（v3Service web_search trace.query），
+    // 有则进入活动行与过程区轮播；无则维持既有「读取数据 · …」文案。
+    const query = typeof data?.query === 'string' ? data.query.trim().slice(0, 80) : '';
+    pushActivity(entry, query ? `${label} · ${query}${records > 0 ? ` · ${records} 条` : ''}`
+      : `读取数据 · ${label}${records > 0 ? ` · ${records} 条` : ''}`, data.streamAt);
   }
 
   // Lifecycle facts and provisional text snapshots are separate channels.
@@ -85,7 +93,7 @@ export function useAssistantActivities({ state, services, runtime, actions }) {
     if (!runtime.isActive() || !entry || !data || typeof data !== 'object' || Array.isArray(data)
       || typeof data.requestId !== 'string' || !data.requestId || data.requestId !== entry.requestId
       || entry.role && entry.role !== 'assistant'
-      || !Number.isInteger(data.round) || data.round < 1 || data.round > 5
+      || !Number.isInteger(data.round) || data.round < 1 || data.round > 20
       || !['started', 'working', 'completed'].includes(data.state)
       || !Number.isSafeInteger(data.elapsedMs) || data.elapsedMs < 0 || data.elapsedMs > 86400000
       || typeof data.observed !== 'boolean'
@@ -109,7 +117,8 @@ export function useAssistantActivities({ state, services, runtime, actions }) {
     entry.thinkingState = {
       state: data.state, round: data.round, elapsedMs, observed, observedAny, completedElapsedMs, totalElapsedMs,
       durationKnown: previous?.durationKnown !== false,
-      startedAt: sameRound ? previous.startedAt : Date.now() - elapsedMs,
+      startedAt: Number.isSafeInteger(data.streamAt) ? data.streamAt - data.elapsedMs
+        : sameRound ? previous.startedAt : Date.now() - elapsedMs,
     };
     if (entry.pending && data.state !== 'completed') startActivityTicker();
     return true;
@@ -145,7 +154,7 @@ export function useAssistantActivities({ state, services, runtime, actions }) {
       || entry.role && entry.role !== 'assistant' || data.requestId !== entry.requestId
       || typeof data.requestId !== 'string' || !data.requestId
       || data.provisional !== true || data.mode !== 'snapshot'
-      || !Number.isInteger(data.round) || data.round < 1 || data.round > 5
+      || !Number.isInteger(data.round) || data.round < 1 || data.round > 20
       || !Number.isSafeInteger(data.sequence) || data.sequence < 1 || data.sequence > 1000000
       || typeof data.text !== 'string' || data.text.length > 12000
       || state.messages?.value && !state.messages.value.includes(entry)
@@ -173,7 +182,7 @@ export function useAssistantActivities({ state, services, runtime, actions }) {
     const text = typeof data?.text === 'string' ? data.text : '';
     const round = data?.round;
     if (!runtime.isActive() || data?.verified !== true || !text || text.length > 12000 ||
-      !Number.isInteger(round) || round < 1 || round > 5) return;
+      !Number.isInteger(round) || round < 1 || round > 20) return;
     entry.thinkingRounds ||= {};
     entry.thinkingRounds[round] = text;
     if (entry.thinkingDraftRounds) delete entry.thinkingDraftRounds[round];
@@ -191,18 +200,23 @@ export function useAssistantActivities({ state, services, runtime, actions }) {
 
   function usageText(item) {
     const usage = item?.usage;
-    if (!usage) return '';
-    const total = Number(usage.totalTokens ??
-      ((Number(usage.promptTokens) || 0) + (Number(usage.completionTokens) || 0)));
-    return Number.isFinite(total) && total > 0 ? `${total.toLocaleString()} tokens` : '';
+    const context = item?.context;
+    if (!usage && !context) return '';
+    const parts = [];
+    const total = aiUsageTokenLabel(usage);
+    if (total) parts.push(`${total} tokens`);
+    else if ((usage?.unreportedCalls ?? usage?.unreported_calls) > 0) parts.push('用量未完整报告');
+    const messages = Number(context?.messageCount);
+    if (Number.isFinite(messages) && messages > 0) parts.push(`上下文 ${messages} 条`);
+    return parts.join(' · ');
   }
 
-  function finishActivities(entry, usage) {
+  function finishActivities(entry, usage, context) {
     sealReasoningStatus(entry);
     if (!entry.activities?.length) return;
     sealActivities(entry);
-    const total = Date.now() - entry.activities[0].at;
-    const tokens = usage ? usageText({ usage }) : '';
+    const total = Date.now() - (entry._liveStartedAt || entry.activities[0].at);
+    const tokens = usage || context ? usageText({ usage, context }) : '';
     entry.activitiesTotal = `${(total / 1000).toFixed(1)}s`;
     entry.activities.push({
       label: `完成 · ${(total / 1000).toFixed(1)}s${tokens ? ` · ${tokens}` : ''}`,

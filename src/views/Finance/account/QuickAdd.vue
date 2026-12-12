@@ -1226,16 +1226,16 @@ const onSubmit = async () => {
 .big-label { font-size: 16px; font-weight: 600; color: var(--theme-text-primary); }
 .big-sub { font-size: 11px; color: var(--theme-text-tertiary); margin-top: 3px; }
 
-/* 方向按钮配色 */
-.big-btn.out { border-color: rgba(238, 10, 36, 0.3); }
-.big-btn.out .big-icon { color: var(--theme-danger); }
-.big-btn.out:active { background: rgba(238, 10, 36, 0.08); }
-.big-btn.out.active { border-color: var(--theme-danger); background: rgba(238, 10, 36, 0.08); }
+/* 方向按钮配色（跟随系统收支颜色变量） */
+.big-btn.out { border-color: rgba(var(--money-expense-rgb), 0.3); }
+.big-btn.out .big-icon { color: var(--money-expense); }
+.big-btn.out:active { background: rgba(var(--money-expense-rgb), 0.08); }
+.big-btn.out.active { border-color: var(--money-expense); background: rgba(var(--money-expense-rgb), 0.08); }
 
-.big-btn.in { border-color: rgba(7, 193, 96, 0.3); }
-.big-btn.in .big-icon { color: var(--van-green); }
-.big-btn.in:active { background: rgba(7, 193, 96, 0.08); }
-.big-btn.in.active { border-color: var(--van-green); background: rgba(7, 193, 96, 0.08); }
+.big-btn.in { border-color: rgba(var(--money-income-rgb), 0.3); }
+.big-btn.in .big-icon { color: var(--money-income); }
+.big-btn.in:active { background: rgba(var(--money-income-rgb), 0.08); }
+.big-btn.in.active { border-color: var(--money-income); background: rgba(var(--money-income-rgb), 0.08); }
 
 .big-btn.tf { border-color: rgba(var(--theme-primary-rgb), 0.3); }
 .big-btn.tf .big-icon { color: var(--theme-primary); }

@@ -1,5 +1,6 @@
 import { validateAiMessages, validateAiDraft } from './aiContract.js';
 import { getAiDraftDisplay } from './aiDraftState.js';
+import { aiUsageScale } from './aiUsageDisplay.js';
 import { collapseAiDraftCards, getAiQueryEvidence } from './aiMessages.js';
 
 const unavailable = '这份草稿已过期或不存在，无法恢复卡片。';
@@ -23,7 +24,10 @@ export async function restoreAiHistory(entries, loadDraft, now = Date.now) {
       ...(entry.trace ? { evidence: getAiQueryEvidence(entry.trace) } : {}),
       ...(failureRequestId ? { requestId: failureRequestId, failure: entry.failure } : {}),
       // 追加164：历史恢复带思考内容（折叠展示，仅 assistant 消息有）
-      ...(entry.role === 'assistant' && entry.thinking ? { thinking: entry.thinking } : {}) };
+      ...(entry.role === 'assistant' && entry.thinking ? { thinking: entry.thinking } : {}),
+      // 2026-11-17：历史恢复带本轮消耗（usage）与上下文规模（context），
+      // 否则刷新页面后消息上的 Tokens 与输入框下方的消耗明细都会消失。
+      ...(entry.role === 'assistant' ? aiUsageScale(entry) : {}) };
     // 服务端保存的失败/中止轮次：显示服务端文案，并保留重试/读取回执入口。
     if (entry.role === 'assistant' && failureRequestId) {
       item.error = true;

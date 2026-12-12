@@ -7,20 +7,24 @@ const LABELS = {
   profit: '收益增量合计', capitalDelta: '本金增量合计', amount: '登记金额合计',
   planned: '计划金额合计', registeredUsed: '登记使用额合计', remaining: '登记剩余额合计',
   daySalary: '基本工资合计', subsidy: '补贴合计', deductions: '扣款合计', hours: '登记工时',
+  // 2026-11-17：按卡逐笔明细（类别全开）并列给出消费口径小计，否则会显示英文原键。
+  consumptionExpense: '消费口径支出',
 };
-const MONEY_KEYS = new Set(['income', 'expense', 'net', 'total', 'balance', 'estimatedTotal']);
+const MONEY_KEYS = new Set(['income', 'expense', 'net', 'total', 'balance', 'estimatedTotal', 'consumptionExpense']);
 const DECIMAL_MONEY_KEYS = new Set(['amount', 'profit']);
 const countValue = value => /^(?:0|[1-9]\d*)$/.test(String(value)) && Number.isSafeInteger(Number(value)) ? Number(value) : 0;
 const displayValue = value => typeof value === 'boolean' ? (value ? '是' : '否') : value ?? '未提供';
 const knownCurrency = value => typeof value === 'string' && /^[A-Z]{3}$/.test(value);
 const queryUnits = { 'finance-monthly': '个月', 'finance-daily': '天', 'finance-categories': '组', 'finance-transactions': '笔',
-  'account-balances': '个账户', 'card-cards': '张卡片', 'card-counts': '类', 'asset-composition': '组' };
+  'account-balances': '个账户', 'card-cards': '张卡片', 'card-counts': '类', 'asset-composition': '组',
+  // 2026-11-16（能力开放）：按卡逐笔流水明细，单位是「笔」而不是「条」。
+  'card-transactions': '笔' };
 const savedStateDatasets = new Set(['account-balances', 'card-cards', 'card-counts', 'card-pools', 'work-rules',
   'asset-composition', 'fixedAsset-saved', 'fund-holdings']);
 const querySourceUnits = { 'account-balances': '个账户', 'asset-composition': '个账户', 'card-cards': '张卡片', 'card-counts': '张卡片',
   'work-salary': '条工资登记', 'fund-history': '条收益登记', 'budget-plans': '个预算计划', 'todo-events': '个发生事件',
   'asset-snapshots': '条快照记录', 'asset-registers': '条资产登记', 'card-repayments': '条还款记录',
-  'card-monthlyConsumption': '笔消费流水' };
+  'card-monthlyConsumption': '笔消费流水', 'card-transactions': '笔流水' };
 function queryUnit(dataset, meta) {
   if (['month', 'year'].includes(meta?.resolution)) {
     if (['finance-monthly', 'finance-daily'].includes(dataset.datasetId)) return meta.resolution === 'year' ? '年' : '个月';
@@ -94,6 +98,12 @@ export function getAiDatasetDisplay(dataset) {
   if (unverifiedCurrency) notes.push('币种未核验，不能视为人民币总额');
   else if (missingCurrency) notes.push('金额币种未注明，不能视为确定总额');
   if (mixedCurrency) notes.push('包含多币种，金额不可直接相加');
+  // 2026-11-17：按卡逐笔明细（类别全开）并列给出消费口径小计。摘要面板只展示两个主指标，
+  // 全类别合计与消费口径小计必须同时可见，否则用户会把「含还款与转账的支出」当成消费。
+  if (summary.consumptionExpense != null) {
+    const scope = Number(summary.consumptionExpense);
+    if (Number.isFinite(scope)) notes.push(`消费口径支出 ${scope.toFixed(2)} 元（不含转账与信用卡还款，与按卡消费统计同口径）`);
+  }
   if (dataset.queryMeta) {
     const meta = dataset.queryMeta;
     // 「明细未全部返回」由 coverage 行（已返回 N 条）表达，不再重复进警告；汇总覆盖语义保留在排名提示。

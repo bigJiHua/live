@@ -1,12 +1,41 @@
 import { restoreAiHistory } from './aiHistory.js';
-import { collapseAiDraftCards } from './aiMessages.js';
-import { validateAiBusinessMessages, validateAiProposal } from './aiBusinessContract.js';
+import { collapseAiDraftBatches, collapseAiDraftCards } from './aiMessages.js';
+import { readAiCaptureConfirmation, validateAiBusinessMessages, validateAiProposal } from './aiBusinessContract.js';
+import { sanitizeAiBusinessContinuation } from './aiBusinessContinuation.js';
 import { isAiAuthorizationFailure } from './aiTurn.js';
 
 // History contains an old snapshot. Only a current server read can restore an actionable card.
-export async function restoreAiBusinessHistory(entries, loadDraft, loadProposal, loadCandidate, loadPendingTask) {
+export async function restoreAiBusinessHistory(entries, loadDraft, loadProposal, loadCandidate, loadPendingTask, loadContinuation) {
   entries = validateAiBusinessMessages(entries.map(entry => ({ ...entry, content: entry.content ?? entry.text,
     ...(entry.draft?.id && !entry.draftId ? { draftId: entry.draft.id } : {}) })), { allowUnavailableChart: true });
+  // P4 折中（chat-demo 模式⑤'）：重生成组恢复——沿 meta.regeneratedOf 指针链收集历史行，
+  // 链尾（messageId 不被指向的最新 assistant 行）为主 entry，链上旧行归入其 regenVersions 纯展示快照
+  // 并从平铺剔除；链断裂（顶行仍指向批外）时整条链平铺保留（降级，与第二设备行为一致）。
+  const regenRows = entries.filter(entry => entry.role === 'assistant'
+    && Number.isInteger(entry.regeneratedOf) && entry.regeneratedOf > 0);
+  const regenConsumed = new Set();
+  const regenVersionsOf = new Map();
+  const rowsByMessageId = new Map(entries
+    .filter(entry => entry.role === 'assistant' && Number.isInteger(entry.messageId))
+    .map(entry => [entry.messageId, entry]));
+  for (const row of regenRows) {
+    const chain = [row];
+    let cursor = row, hops = 0;
+    while (Number.isInteger(cursor.regeneratedOf) && hops < 16) {
+      const parent = rowsByMessageId.get(cursor.regeneratedOf);
+      if (!parent || chain.includes(parent)) break;
+      chain.push(parent); cursor = parent; hops++;
+    }
+    if (Number.isInteger(cursor.regeneratedOf)) continue; // 链断裂：链头仍指向批外，整条链平铺
+    // row=链尾（最新版，遍历起点）；chain 其余为历史行（cursor 停在链头/最旧）。
+    const snapshots = chain.filter(item => item !== row)
+      .sort((a, b) => a.messageId - b.messageId)
+      .map(item => ({ requestId: item.requestId, messageId: item.messageId, text: item.content ?? item.text ?? '',
+        ...(item.sentAt ? { sentAt: item.sentAt } : {}), ...(item.usage ? { usage: item.usage } : {}) }));
+    if (!snapshots.length) continue;
+    regenVersionsOf.set(row.messageId, snapshots);
+    for (const item of chain) if (item !== row) regenConsumed.add(item);
+  }
   // Only explicit persisted links collapse an authorization/retry predecessor.
   // Equal wording still identifies independent user requests.
   const parents = new Map(entries.flatMap(entry => [
@@ -27,6 +56,7 @@ export async function restoreAiBusinessHistory(entries, loadDraft, loadProposal,
   const list = [];
   for (const entry of entries) {
     if (entry.requestId && superseded.has(entry.requestId)) continue;
+    if (regenConsumed.has(entry)) continue;
     const draftIds = [...new Set([entry.draftId || entry.draft?.id, ...(entry.draftIds || [])].filter(Boolean))];
     const primaryCandidateId = entry.inputCandidate?.sourceCandidateId || entry.inputCandidate?.id;
     const candidateIds = [...new Set([primaryCandidateId, ...(entry.candidateIds || [])].filter(Boolean))];
@@ -42,6 +72,11 @@ export async function restoreAiBusinessHistory(entries, loadDraft, loadProposal,
     for (const draftId of draftIds.slice(1)) list.push({ ...identity, role: 'assistant', content: '', draftId });
     for (const cid of candidateIds.slice(draftIds.length ? 0 : 1)) list.push({ ...identity, role: 'assistant', content: '', inputCandidate: { sourceCandidateId: cid } });
   }
+  // P4 折中：regen 快照按 messageId 升序回填链尾主行（列表实例），供 <1/N> 切换器回看历史版本。
+  for (const [tailMessageId, snapshots] of regenVersionsOf) {
+    const tailEntry = list.find(item => item.role === 'assistant' && item.messageId === tailMessageId);
+    if (tailEntry) tailEntry.regenVersions = snapshots;
+  }
   const normalized = validateAiBusinessMessages(list.map(entry => ({ ...entry, content: entry.content ?? entry.text,
     ...(entry.draft?.id && !entry.draftId ? { draftId: entry.draft.id } : {}) })), { allowUnavailableChart: true });
   let currentPendingTask = null, pendingReadFailed = false;
@@ -50,6 +85,14 @@ export async function restoreAiBusinessHistory(entries, loadDraft, loadProposal,
       if (!loadPendingTask) throw new Error('No pending task reader');
       currentPendingTask = (await loadPendingTask()).pendingTask;
     } catch { pendingReadFailed = true; }
+  }
+  let currentContinuation = null, continuationReadFailed = false;
+  if (normalized.some(entry => entry.businessContinuation)) {
+    try {
+      if (!loadContinuation) throw new Error('No continuation reader');
+      const result = await loadContinuation();
+      currentContinuation = sanitizeAiBusinessContinuation(result.businessContinuation, { conversationId: result.conversationId });
+    } catch { continuationReadFailed = true; }
   }
   const proposalIds = [...new Set(normalized.filter(entry => entry.role === 'assistant' && !entry.draftId)
     .map(entry => entry.proposalId || entry.proposal?.id).filter(Boolean))];
@@ -81,6 +124,9 @@ export async function restoreAiBusinessHistory(entries, loadDraft, loadProposal,
   }
   for (const source of normalized) {
     const [item] = await restoreAiHistory([source], cachedDraft);
+    // P4 折中：重生成历史版本快照随主行透传（restoreAiHistory 重建对象不带附加字段）。
+    if (source.regenVersions) item.regenVersions = source.regenVersions;
+    if (Object.hasOwn(source, 'semanticSummary')) item.semanticSummary = source.semanticSummary;
     if (source.retryOf) item.retryOf = source.retryOf;
     const previous = predecessors(source.requestId);
     if (previous.length) item.supersededRequestIds = previous;
@@ -95,6 +141,23 @@ export async function restoreAiBusinessHistory(entries, loadDraft, loadProposal,
       item.pendingTask = pendingReadFailed ? source.pendingTask : currentPendingTask?.taskId === source.pendingTask.taskId ? currentPendingTask : null;
       item.pendingTaskUnavailable = pendingReadFailed;
     }
+    if (Object.hasOwn(source, 'businessContinuation')) {
+      const matches = Boolean(currentContinuation && source.businessContinuation &&
+        currentContinuation.taskId === source.businessContinuation.taskId &&
+        currentContinuation.conversationId === source.businessContinuation.conversationId);
+      const staleRead = matches && currentContinuation.revision < source.businessContinuation.revision;
+      item.businessContinuation = continuationReadFailed || staleRead ? sanitizeAiBusinessContinuation(source.businessContinuation)
+        : matches ? currentContinuation : null;
+      item.businessContinuationUnavailable = continuationReadFailed || staleRead;
+    }
+    // 澄清反问卡（PLAN_AI_CLARIFY_20261121）：本体随行透传，展示态由 useAssistantArtifacts
+    // 的 deriveAskUser 按「其后用户行是否带 askAnswer 标记」重派生，不在此处固化状态。
+    if (Object.hasOwn(source, 'askUser')) item.askUser = source.askUser;
+    // 记账确认卡（PLAN_AI_V4_CHAT_CAPTURE_20261122）：本体随行透传；确认事实由其后 draft 卡承载。
+    if (Object.hasOwn(source, 'captureCard')) item.captureCard = source.captureCard;
+    const captureConfirmation = readAiCaptureConfirmation(source);
+    if (captureConfirmation) item.captureConfirmation = captureConfirmation;
+    if (Object.hasOwn(source, 'askAnswer')) item.askAnswer = source.askAnswer;
     // A failure owns only its request's original message, including paged or
     // interleaved history. Missing identity must never borrow adjacent wording.
     if (source.failure && (source.failure.requestId || source.requestId)) {
@@ -104,9 +167,10 @@ export async function restoreAiBusinessHistory(entries, loadDraft, loadProposal,
       const message = originalMessages.get(requestId) || '';
       item._failedPersistedRequestId = requestId;
       item.turn = { requestId, state: 'failed', message, request: { message } };
+      if (source.failure.interception) item.lastError = { code: source.failure.code, interception: source.failure.interception };
       if (source.authorizationRequest || isAiAuthorizationFailure(source.failure.code)) {
         if (source.authorizationRequest) item.authorizationRequest = source.authorizationRequest;
-        item.lastError = { code: source.failure.code || 'AI_GRANT_REQUIRED' }; item.error = false;
+        item.lastError = { ...item.lastError, code: source.failure.code || 'AI_GRANT_REQUIRED' }; item.error = false;
         item.turn.state = 'awaiting_authorization';
       }
     }
@@ -153,5 +217,5 @@ export async function restoreAiBusinessHistory(entries, loadDraft, loadProposal,
     }
     restored.push(item);
   }
-  return collapseAiDraftCards(restored);
+  return collapseAiDraftBatches(collapseAiDraftCards(restored));
 }

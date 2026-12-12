@@ -1,10 +1,13 @@
 import request from '@/utils/request';
 import { streamRequest, subscribeRequest } from '@/utils/request/streamRequest';
+import { observeLiveTurn } from '@/utils/aiLiveTurnStream';
 import { validateAiCapabilities, validateAiResult, validateAiDraft, validateAiSettings, validateAiBalance,
   validateAiConversations, validateAiModels, validateAiOcr } from '@/utils/aiContract';
 import { validateAiImageDataUrl } from '@/utils/aiImage';
 import { validateBudgetResponse } from '@/utils/aiBudgetSettings';
 import { validateAiAgentResult, validateAiProposal, validateAiAgentSession, validateAiReceipt, validateAiBusinessMessages, validateAiConversationState, validateAiGrant, validateAiPendingTask } from '@/utils/aiBusinessContract';
+import { sanitizeAiBusinessContinuation, validateAiBusinessContinuationSelection } from '@/utils/aiBusinessContinuation';
+import { validateAiArtifactProjection } from '@/utils/aiArtifactProjection';
 import { validateAiFinancialEnvelope, validateAiFinancialCheck, validateAiTransactionPreflight, validateAiLocalDraftResult, validateAiLocalDraftReceipt } from '@/utils/aiFinancialCheck';
 
 const noReplay = { skipAutomaticRetry: true };
@@ -47,13 +50,41 @@ export async function actOnAiDraft(draft, action, riskAcknowledgement) {
     { version: draft.version, action, ...(riskAcknowledgement ? { riskAcknowledgement } : {}) }, noReplay)).data);
 }
 
-export async function askAiBusiness({ requestId, message, conversationId, consent, signal, mode, retryOf }) {
+// V4 对话内记账确认卡（PLAN_AI_V4_CHAT_CAPTURE_20261122）：卡片确认→出待核对草稿。
+// 只走 /v4/capture/confirm（独立试玩页与其 parse/fill 端点已于 2026-11-22 删除）；
+// 最终入账仍走 /ai/v3/drafts/:id/commit 链（零新增资金执行面）。
+// mode 不再用于授权判定（服务端按会话授权现状自判，APP 旧包也能用）；requestId 用于幂等：
+// 同一张卡片重复点"确认"→ 同一批请求号 → 不会重复出草稿。
+export async function confirmAiCapture(fields, conversationId, mode, requestId, captureId) {
+  if (!Array.isArray(fields) || !fields.length || fields.length > 5) throw new Error('缺少记账字段');
+  const value = await request.post('/ai/v4/capture/confirm', { fields,
+    ...(conversationId ? { conversationId } : {}), ...(mode ? { mode } : {}),
+    ...(requestId ? { requestId } : {}), ...(captureId ? { captureId } : {}) },
+  { ...noReplay, suppressToast: true, suppressSuccessToast: true, timeout: 30000 });
+  // 每一笔（含成功重放）都必须携带真实草稿，不能把空结果或 replayed 标记当成功。
+  const results = value?.data?.results;
+  if (!value || value.status !== 200 || !Array.isArray(results) ||
+      results.length !== fields.length || value.data.count !== results.length ||
+      results.some(item => !item?.draft?.id || !Number.isSafeInteger(item.draft.version) || item.draft.version < 1))
+    throw new Error(value?.error?.message || '确认响应不符合协议');
+  return value.data;
+}
+
+export async function askAiBusiness({ requestId, message, conversationId, consent, signal, mode, retryOf, continuation, pendingItemIndex, pendingSelection }) {
   if (consent !== true) throw new Error('请先授权将对话发送至 AI 服务');
   const result = validateAiFinancialEnvelope(validateAiAgentResult((await request.post('/ai/v3/chat',
-    { requestId, message, ...(conversationId ? { conversationId } : {}), ...(mode ? { mode } : {}), ...(retryOf ? { retryOf } : {}), consent: true },
+    { requestId, message, ...(conversationId ? { conversationId } : {}), ...(mode ? { mode } : {}), ...(retryOf ? { retryOf } : {}),
+      ...(pendingItemIndex != null ? { pendingItemIndex } : {}),
+      ...(pendingSelection ? { pendingSelection } : {}),
+      ...(continuation ? { continuation: validateAiBusinessContinuationSelection(continuation) } : {}), consent: true },
     { ...noReplay, timeout: 120000, ...(signal ? { signal } : {}) })).data, presentation));
   if (result.request.requestId !== requestId) throw Object.assign(new Error('本次 AI 响应与请求回执不一致'), { kind: 'protocol', code: 'AI_RESPONSE_INVALID' });
   return result;
+}
+// PLAN_AI_BACKGROUND_TURNS A2：运行期显式取消——断流解耦后停止按钮的唯一服务端取消通道。
+// 幂等：轮次不在线时 cancelAccepted:false，本地照常转入只读回执核对。
+export async function cancelAiTurn(requestId) {
+  return (await request.post(`/ai/v3/turns/${encodeURIComponent(requestId)}/cancel`, {}, noReplay)).data;
 }
 export async function getAiBusinessReceipt(requestId) {
   const receipt = validateAiReceipt((await request.get(`/ai/v3/requests/${encodeURIComponent(requestId)}`, receiptRead)).data, presentation);
@@ -87,6 +118,12 @@ export async function getAiTransactionCandidate(id) {
   if ((result.inputCandidate?.sourceCandidateId || result.inputCandidate?.id) !== id) throw new Error('候选回执编号不一致，请重新核查。');
   if (result.draft) result.draft = checkedDraft(result.draft);
   return result;
+}
+export async function getAiBusinessContinuation(conversationId) {
+  const result = (await request.get('/ai/v3/business/continuation', { ...receiptRead, params: { conversationId } })).data;
+  if (!result || result.contractVersion !== 3 || result.conversationId !== conversationId || !Object.hasOwn(result, 'businessContinuation'))
+    throw Object.assign(new Error('预算续接状态不完整，请重新读取。'), { kind: 'protocol', code: 'AI_RESPONSE_INVALID' });
+  return { ...result, businessContinuation: sanitizeAiBusinessContinuation(result.businessContinuation, { conversationId }) };
 }
 export async function getAiPendingTransaction(conversationId) {
   const result = (await request.get('/ai/v3/transaction/pending', { ...receiptRead, params: { conversationId } })).data;
@@ -138,10 +175,39 @@ export async function putAiBudgetSettings(values) {
   return validateBudgetResponse((await request.put('/ai/budget-settings', values,
     { ...noReplay, suppressToast: true, timeout: 15000 })).data);
 }
-export async function putAiPreference(thinking, webSearch) {
-  const payload = webSearch === undefined ? { thinking } : { thinking, webSearch };
+export async function putAiPreference(thinking, webSearch, contextSummaryModelEnabled) {
+  // 2026-11-17：第三个开关（上下文摘要，模型语义摘要）走同一偏好端点；未传时不动它。
+  const payload = { thinking, ...(webSearch !== undefined ? { webSearch } : {}),
+    ...(contextSummaryModelEnabled !== undefined ? { contextSummaryModelEnabled } : {}) };
   const value = (await request.put('/ai/preferences', payload, { ...noReplay, timeout: 15000 })).data;
   if (!value || value.contractVersion !== 1 || typeof value.thinkingEnabled !== 'boolean') throw new Error('偏好响应不符合协议');
+  return value;
+}
+// 2026-11-19：站点默认层（全站）。与本人层 /ai/preferences 分开，端点职责独立。
+export async function putAiSiteContextSummary(enabled) {
+  const value = (await request.put('/ai/site-config/context-summary', { enabled },
+    { ...noReplay, suppressToast: true, timeout: 15000 })).data;
+  if (!value || value.contractVersion !== 1 || typeof value.contextSummarySiteDefault !== 'boolean'
+    || typeof value.contextSummaryModelEnabled !== 'boolean') throw new Error('站点默认响应不符合协议');
+  return value;
+}
+// 2026-11-21：AI 站点总开关（kill switch，动态免重启）。enabled=false 全站关闭：入口降级、
+// 新对话拒绝、进行中的回复自然完成，数据与历史保留。响应带站点旗标原值与生效态。
+export async function putAiSiteMode(enabled) {
+  const value = (await request.put('/ai/site-config/mode', { enabled },
+    { ...noReplay, suppressToast: true, timeout: 15000 })).data;
+  if (!value || value.contractVersion !== 1
+    || !(value.siteMode === null || value.siteMode === 'disabled' || value.siteMode === 'deepseek')
+    || typeof value.enabled !== 'boolean') throw new Error('站点开关响应不符合协议');
+  return value;
+}
+// 2026-11-17：「立即压缩」——把当前会话最近几轮之外的旧轮推到压缩水位线之后
+// （后续请求里旧轮只以摘要出现）。服务端幂等；水位线不删除任何消息。
+export async function compactAiConversation(conversationId) {
+  if (typeof conversationId !== 'string' || !conversationId) throw new Error('缺少会话标识');
+  const value = (await request.post(`/ai/v3/conversations/${encodeURIComponent(conversationId)}/compact`,
+    {}, { ...noReplay, timeout: 20000 })).data;
+  if (!value || value.contractVersion !== 3 || typeof value.compacted !== 'boolean') throw new Error('压缩响应不符合协议');
   return value;
 }
 // ===== 追加164：全链路审计日志（本人 scoped）=====
@@ -153,20 +219,27 @@ export async function getAiLogs(limit = 100) {
         !['provider', 'tool', 'gate', 'preview', 'meta', 'commit', 'run', 'claim',
           'tool-recovery', 'query-evidence-recovery', 'language-recovery', 'grounded-done',
           'admission-wait', 'audit-write', 'settings-warmup', 'conversation-activity-prune',
-          'numeric-recovery', 'numeric-tool-limit', 'refresh', 'v3-http'].includes(row.phase) ||
+          'numeric-recovery', 'numeric-tool-limit', 'refresh', 'v3-http',
+          'output-recovery', 'web_search', 'v4-capture',
+          // 澄清反问卡的出卡/作答审计（后端 v3Service 2489/2860 会写）。
+          // 2026-11-25 审计修复：此前漏配导致含澄清卡的会话日志抽屉整页抛"日志行不符合协议"。
+          'ask-issue', 'ask-resolve'].includes(row.phase) ||
         !['ok', 'error'].includes(row.status)) throw new Error('日志行不符合协议');
   }
   return value;
 }
 // One user send starts one bounded agent run. Only its validated receipt renders a final card.
-export async function streamAiBusiness({ requestId, message, conversationId, consent = true, onEvent, signal, mode, retryOf, turnTimeoutMs, queueWaitMs }) {
+export async function streamAiBusiness({ requestId, message, conversationId, consent = true, onEvent, signal, mode, retryOf, continuation, pendingItemIndex, pendingSelection, turnTimeoutMs, queueWaitMs }) {
   if (consent !== true) throw new Error('请先授权将对话发送至 AI 服务');
   let sawDone = false;
   // Allow the backend's bounded run to finish and deliver its final receipt.
   const waitMs = Number.isInteger(queueWaitMs) && queueWaitMs >= 0 && queueWaitMs <= 60000 ? queueWaitMs : 0;
   const timeoutMs = Number.isInteger(turnTimeoutMs) && turnTimeoutMs >= 30000 && turnTimeoutMs <= 300000
     ? turnTimeoutMs + waitMs + 10000 : undefined;
-  await streamRequest({ url: '/ai/v3/chat/stream', data: { requestId, message, ...(conversationId ? { conversationId } : {}), ...(mode ? { mode } : {}), ...(retryOf ? { retryOf } : {}), consent: true }, signal,
+  await streamRequest({ url: '/ai/v3/chat/stream', data: { requestId, message, ...(conversationId ? { conversationId } : {}), ...(mode ? { mode } : {}), ...(retryOf ? { retryOf } : {}),
+      ...(pendingItemIndex != null ? { pendingItemIndex } : {}),
+      ...(pendingSelection ? { pendingSelection } : {}),
+      ...(continuation ? { continuation: validateAiBusinessContinuationSelection(continuation) } : {}), consent: true }, signal,
     timeoutMs, onEvent: ({ event, data }) => {
       if (event === 'done') {
         const result = validateAiFinancialEnvelope(validateAiAgentResult(data.data, presentation));
@@ -178,6 +251,11 @@ export async function streamAiBusiness({ requestId, message, conversationId, con
       onEvent?.({ event, data });
     } });
   if (!sawDone) throw new Error('流式回执不完整，请读取状态');
+}
+// A read-only observer reconnects with its cursor, without another provider call.
+export function resumeTurnStream(options) {
+  return observeLiveTurn({ ...options, subscribe: subscribeRequest,
+    validateResult: value => validateAiFinancialEnvelope(validateAiAgentResult(value, presentation)) });
 }
 export async function getAiProposal(id, options = {}) {
   return validateAiProposal((await request.get(`/ai/v3/proposals/${encodeURIComponent(id)}`, { ...noReplay, ...options })).data);
@@ -204,6 +282,16 @@ export async function listAiConversations() {
 }
 export async function getAiConversationMessages(id, options = {}) {
   return validateAiBusinessMessages((await request.get(`/ai/conversations/${encodeURIComponent(id)}/messages`, options)).data, presentation);
+}
+// Current observations are separate from immutable message history/full cards.
+export async function getAiConversationArtifactProjection(id) {
+  const result = (await request.get(`/ai/conversations/${encodeURIComponent(id)}/artifacts`, receiptRead)).data;
+  if (result === null) return null;
+  if (!result || typeof result !== 'object' || Array.isArray(result) || !Object.hasOwn(result, 'currentArtifactSnapshot'))
+    throw Object.assign(new Error('当前任务观察响应不完整，请重新读取。'), { kind: 'protocol', code: 'AI_RESPONSE_INVALID' });
+  // currentSemanticSummary uses a different observation DTO; never feed it to
+  // the generation-summary validator or use it to construct actionable cards.
+  return validateAiArtifactProjection(result.currentArtifactSnapshot);
 }
 export async function deleteAiConversation(id) {
   return (await request.delete(`/ai/conversations/${encodeURIComponent(id)}`, { data: {} })).data;

@@ -2,13 +2,13 @@ import { defineConfig, loadEnv } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { VitePWA } from 'vite-plugin-pwa'
 import { resolve } from 'path'
+import { assertEnvironment } from './tools/env-check.mjs'
 
-// 显式加载 .env 文件
-const env = loadEnv(process.env.NODE_ENV || 'development', process.cwd(), '')
-// console.log('VITE_API_BASE_URL:', env.VITE_API_BASE_URL)
-// console.log('Loaded env keys:', Object.keys(env).filter(key => key.startsWith('VITE_')))
-
-export default defineConfig({
+export default defineConfig(({ mode }) => {
+  // Use Vite's actual mode, including --mode staging and .env.*.local precedence.
+  const env = { ...loadEnv(mode, process.cwd(), ''), ...process.env }
+  assertEnvironment(env, mode)
+  return {
   plugins: [
     vue(),
     VitePWA({
@@ -74,4 +74,5 @@ export default defineConfig({
       },
     },
   },
+  }
 })

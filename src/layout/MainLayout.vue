@@ -179,11 +179,14 @@ const showBackButton = computed(() => {
   return !mainPages.includes(route.path);
 });
 
-let cNum = ref(0)
-// 执行返回 (保持原样)
+// 返回键累积计数：任意界面点击满 3 次直接回主页，并清零重新计算
+let cNum = 0;
 const onBack = () => {
   cNum++;
-  if (cNum >= 3) return router.push('/')
+  if (cNum >= 3) {
+    cNum = 0;
+    return router.push('/');
+  }
   if (showBackButton.value) {
     router.back();
   }

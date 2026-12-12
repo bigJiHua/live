@@ -4,7 +4,13 @@
 
 # Golden Finance — 智慧个人财务管理系统
 
+> **接手启动与 env 配置**：先看 [ENV_SETUP.md](ENV_SETUP.md)。复制 `.env.example` 后运行 `npm run env:check`；默认配套 Node API `7788` / Web `5173`。开发启动和构建自动检查实际 mode 的配置，真实 `.env` 不入库。
+
 ## 项目简介
+
+> **语义任务与业务方案首期（2026-11-14）**：草稿卡显示已采用/待选/撤销的具体预算方案；用户已给“无港币就人民币数值、备注港币”时由语义计划直接准备pending卡，不重问同选择。任务摘要贯穿SSE/历史/回执/恢复，正式执行仍原ID/版本核对。Web591项通过、两种构建及隔离实际组件验收通过；模型为脚本替身，真实LLM效果与已安装APP仍未验，未更新APP内嵌资产。见[合同](../Docs/docs/ai/semantic-task-policy.md)、[活PLAN](../PLAN_AI_SEMANTIC_TASK_POLICY.md)。
+
+> **AI 校验交互与预算分项（2026-11-14）**：新增非执行预算分项选择卡，具体任务/版本/item选择后只准备单张提案；原卡优先、取消/过期/旧版本不复活，SSE/回执/历史/当前GET同一摘要校验。零模型调用仅该确定性路径允许，核对与正式执行仍分离。Web全量577项通过、Web/WebView构建通过；实际组件与V3内存隔离GUI选择/修改/核对/恢复已验，不是生产或真实资金验收。未自动同步APP内嵌assets/打APK。见[合同与验收](../Docs/docs/ai/validation-interaction-remediation.md)、[归档PLAN](../temp/ALL_PLAN_md/PLAN_AI_VALIDATION_AND_INTERACTION_REMEDIATION.md)。
 
 Golden Finance 是一款基于 **Vue 3 + Vite + Vant 4** 构建的移动端 PWA 应用，旨在帮助用户高效管理个人财务。本系统提供全面的收支记录、资产管理、预算控制、银行卡管理、工资核算、理财投资追踪、财务报表分析、数据备份恢复等功能，并支持日记记录和待办日程管理。
 
@@ -12,7 +18,11 @@ Golden Finance 是一款基于 **Vue 3 + Vite + Vant 4** 构建的移动端 PWA 
 
 > **AI测试分支（2026-11-05）**：`feat/ai-assistant`，与API同名分支配套。入口 `/ai`；查询与独立草稿，无正式入账。启动与验证见 [AI测试日志](../temp/web-cleanup-20261113/logs/AI_TEST_2026-11-05.md)（已移出仓库，仅本地留存）。
 
+> **APP AI 离线入口（2026-11-13）**：`webview-ai/` 仅注册 AI 域页面；“额度与超时”已复用 `/ai/budget-settings` 独立页。修改后用专用 `vite.config.webview-ai.js --mode webview` 构建到 `../temp/webview-ai-dist`，再更新 APP assets；普通主站构建不更新 APP。新增离线路由回归已纳入 `npm run test:ai`。设备需重新打包安装才能看到更新，本轮未打 APK。详见[当日接入记录](../api/logs/CHANGELOG_2026-11-13.md#app-ai-额度与超时接入追加176)。
+
 ## 技术栈
+
+> **调用额度调测（2026-11-14）**：「聊天设置 → 额度与超时」新增每请求模型次数（默认5、整数1～20）与工具次数（默认8、整数1～50），与原五项一起按账号保存、后续请求生效。模型设1不能先工具取数；提高额度可能增加费用，其他预算/权限继续约束。新回执与历史按存档预算校验；旧V3保持5/8、V2保持一次，禁止用当前用户设置否定旧结果。APP复用同一源码，已安装包需重新打包安装；本次不打APK。
 
 | 类别 | 技术 |
 |------|------|
@@ -747,18 +757,21 @@ web/
 ### 安装依赖
 
 ```bash
-# 使用 yarn（推荐）
-yarn install
-
-# 或使用 npm
 npm install
 ```
 
 ### 开发模式
 
+首次先复制模板，已有 `.env` 时保留现值并按 [ENV_SETUP.md](ENV_SETUP.md) 补新增项：
+
+```powershell
+Copy-Item .env.example .env
+npm run env:check
+```
+
 ```bash
 # 启动开发服务器（默认端口 5173，可在 .env 中通过 VITE_PORT 修改）
-yarn dev
+npm run dev
 ```
 
 开发服务器会自动代理 `/api/v1` 请求到后端（配置在 `.env` 的 `VITE_API_BASE_URL`）。
@@ -767,10 +780,10 @@ yarn dev
 
 ```bash
 # 构建生产包
-yarn build
+npm run build
 
 # 预览生产包
-yarn preview
+npm run preview
 ```
 
 构建产物输出到 `dist/` 目录，包含 PWA Service Worker。
@@ -781,10 +794,12 @@ yarn preview
 
 ```env
 # API 后端地址
-VITE_API_BASE_URL=http://localhost:3001
+VITE_API_BASE_URL=http://localhost:7788
+VITE_FILE_BASE_URL=http://localhost:7788/api/public
 
 # 开发服务器端口
 VITE_PORT=5173
+VITE_SITE_URL=http://localhost:5173
 
 # 应用标题和描述
 VITE_APP_TITLE=Golden Finance

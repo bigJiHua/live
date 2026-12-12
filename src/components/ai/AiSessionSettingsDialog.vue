@@ -7,19 +7,13 @@
         <button aria-label="关闭设置" @click="close"><van-icon name="cross" /></button>
       </div>
       <div class="sheet-body">
-        <p class="group-label"><span>对话模式</span><span>影响 AI 可执行的动作范围</span></p>
-        <div class="mode-list">
-          <button v-for="option in modeOptions" :key="option.value" type="button" class="mode-item" :class="{ on: mode === option.value, 'mode-item-operate': option.value === 'operate' && mode === option.value }" :disabled="busy" :aria-pressed="mode === option.value" @click="pickMode(option.value)">
-            <span class="mi-main"><strong class="mi-name">{{ option.label }}</strong><span class="mi-desc">{{ option.desc }}</span></span>
-            <van-icon name="success" class="mi-check" />
-          </button>
-        </div>
+        <!-- 2026-12-12：闲聊 / 分析 / 操作三种对话模式已合并为一种（固定按操作口径），不再提供模式选择。 -->
         <template v-if="businessEnabled">
           <p class="group-label"><span>能力授权</span></p>
           <div class="row-card">
             <button type="button" class="row-line" :disabled="busy" @click="emit('manageAuth')">
               <van-icon name="shield-o" class="rl-icon" />
-              <span class="rl-main"><strong class="rl-title">数据能力授权</strong><span class="rl-sub">允许 AI 读取账本数据；操作模式需单独授权。</span></span>
+              <span class="rl-main"><strong class="rl-title">本会话授权</strong><span class="rl-sub">查看、更新或撤回当前会话的授权。</span></span>
               <span class="pill" :class="{ off: !authGranted }">{{ authStateLabel }}</span>
               <van-icon name="arrow" class="rl-arrow" />
             </button>
@@ -77,7 +71,6 @@ import AiTraceLogDrawer from './AiTraceLogDrawer.vue';
 import { useDialogBackGuard } from '@/composables/useDialogBackGuard';
 const props = defineProps({
   show: Boolean,
-  mode: { type: String, default: 'analysis' },
   busy: Boolean,
   providerLabel: { type: String, default: '' },
   businessEnabled: Boolean,
@@ -89,14 +82,8 @@ const props = defineProps({
   webSearchEnabled: Boolean,
   webSearchAvailable: Boolean,
 });
-const emit = defineEmits(['update:show', 'update:mode', 'manageAuth', 'openModelSettings', 'openBudgetSettings', 'openPersonalization', 'toggleThinking', 'toggleWebSearch']);
+const emit = defineEmits(['update:show', 'manageAuth', 'openModelSettings', 'openBudgetSettings', 'openPersonalization', 'toggleThinking', 'toggleWebSearch']);
 const traceOpen = ref(false);
-const modeOptions = [
-  { value: 'chat', label: '闲聊', desc: '纯聊天，不读取账本数据，适合随便聊聊。' },
-  { value: 'analysis', label: '分析', desc: '可读取账本数据回答问题、做统计与归类。' },
-  { value: 'operate', label: '操作', desc: '可代你记账、改账，需先完成能力授权。' },
-];
-function pickMode(value) { if (props.busy || value === props.mode) return; emit('update:mode', value); }
 function close() { emit('update:show', false); }
 // 返回拦截：设置面板开着时按返回只关面板、路由留在聊天界面（不退 /ai 回主页）
 useDialogBackGuard(() => props.show, close);
@@ -117,19 +104,6 @@ const thinkingHint = computed(() => props.thinkingRequired ? '当前模型始终
 .sheet-body{flex:1;overflow-y:auto;width:100%;max-width:560px;margin:0 auto;padding:12px 16px 28px;box-sizing:border-box}
 .group-label{display:flex;justify-content:space-between;gap:8px;font-size:11px;color:var(--theme-text-tertiary);margin:16px 2px 8px}
 .group-label:first-child{margin-top:4px}
-.mode-list{display:flex;flex-direction:row;gap:8px}
-.mode-item{flex:1 1 0;min-width:0;display:flex;flex-direction:column;align-items:flex-start;gap:6px;position:relative;text-align:left;border:1px solid var(--theme-border);border-radius:12px;background:var(--theme-bg-secondary);padding:12px 14px;cursor:pointer;color:inherit;font:inherit;box-sizing:border-box}
-.mode-item:disabled{opacity:.5;cursor:default}
-.mode-item.on{border-color:var(--van-primary-color);background:var(--van-primary-color-light,rgba(58,102,224,.08))}
-/* 2026-11-10 一致性规范：操作=写库模式，选中态用警示橙，与头部徽章同语义 */
-.mode-item.mode-item-operate{border-color:var(--van-warning-color,#ee9a01);background:rgba(238,154,1,.08)}
-.mode-item.mode-item-operate .mi-name{color:var(--van-warning-color,#ee9a01)}
-.mode-item.mode-item-operate .mi-check{background:var(--van-warning-color,#ee9a01);border-color:var(--van-warning-color,#ee9a01)}
-.mi-main{min-width:0}
-.mi-name{display:block;font-size:14px;font-weight:600;color:var(--theme-text-primary);padding-right:22px}
-.mi-desc{display:block;font-size:11px;line-height:1.55;color:var(--theme-text-secondary);margin-top:2px}
-.mi-check{position:absolute;top:11px;right:11px;flex-shrink:0;width:18px;height:18px;border-radius:50%;border:1.5px solid var(--theme-border);display:grid;place-items:center;font-size:11px;color:transparent;transition:all .15s}
-.mode-item.on .mi-check{background:var(--van-primary-color);border-color:var(--van-primary-color);color:#fff}
 .row-card{border:1px solid var(--theme-border);border-radius:12px;background:var(--theme-bg-secondary);overflow:hidden}
 .row-line{display:flex;align-items:center;gap:10px;width:100%;min-height:52px;padding:12px 14px;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer;box-sizing:border-box}
 .row-line:disabled{opacity:.5;cursor:default}
@@ -147,9 +121,6 @@ button:focus-visible{outline:2px solid var(--van-primary-color);outline-offset:2
   .sheet-head{padding:calc(env(safe-area-inset-top,0px) + 12px) 14px 10px}
   .sheet-head h2{font-size:15px}
   .sheet-body{padding:10px 14px max(24px,env(safe-area-inset-bottom))}
-  .mode-item{padding:10px 11px}
-  .mi-check{top:9px;right:9px}
-  .mi-name{font-size:13.5px;padding-right:20px}
   .row-line,.thinking-line{padding:11px 12px;min-height:48px}
 }
 </style>

@@ -94,7 +94,9 @@
           <template #icon><van-icon name="notes-o" class="grid-icon gold" /></template>
           <template #text><span class="grid-text">数据管理</span></template>
         </app-grid-item>
-        <app-grid-item @click="$router.push('/ai')">
+        <!-- 2026-11-21：AI 站点总开关联动——ai_config.mode='disabled' 时隐藏入口；
+             读取期间默认显示（避免闪烁），env 关闭部署不受影响（沿用既有 AI 页内降级态）。 -->
+        <app-grid-item v-if="!aiEntryHidden" @click="$router.push('/ai')">
           <template #icon><van-icon name="chat-o" class="grid-icon blue" /></template>
           <template #text><span class="grid-text">AI财</span></template>
         </app-grid-item>
@@ -109,6 +111,7 @@
 
 <script setup>
 import { ref, computed, onMounted } from "vue";
+import { getAiCapabilities } from "@/utils/api/ai";
 defineOptions({ name: 'Finance' })
 import { useRouter } from "vue-router";
 import { showToast, showFailToast } from '@/utils/toast';
@@ -216,6 +219,15 @@ const goFunction = (type) => {
   if (routes[type]) router.push(routes[type]);
 };
 
+// 2026-11-21：AI 站点总开关联动——全站关闭（ai_config.mode='disabled'）时隐藏本入口；
+// 仅动态旗标触发，env.AI_MODE=disabled 部署沿用既有页内降级态不隐藏。
+const aiEntryHidden = ref(false);
+onMounted(async () => {
+  try {
+    const caps = await getAiCapabilities();
+    aiEntryHidden.value = caps.siteMode === "disabled";
+  } catch (_) { /* 读取失败按可见处理，AI 页内有既有降级态 */ }
+});
 onMounted(() => loadMonthStats());
 </script>
 

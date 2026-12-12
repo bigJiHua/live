@@ -11,6 +11,7 @@
       <div v-for="key in compactKeys" :key="key" class="compact-row"><span>{{ schema.find(field => field.key === key)?.label || fieldLabels[key] || key }}</span><p>{{ key === 'targetId' || key === 'fundId' ? targetLabel(key) : displayValue(fields[key], key) }}</p></div>
       <div v-if="proposal.kind === 'fund.returnBatch' && fields.entries?.length" class="compact-row"><span>登记</span><p>{{ fields.entries.length }} 笔 · {{ batchDateRange }}</p></div>
     </div>
+    <aside v-if="bookingPolicySummary" class="booking-policy" aria-label="预算方案摘要"><strong>{{ bookingPolicySummary.title }}</strong><p>{{ bookingPolicySummary.description }}</p><p class="notice">{{ bookingPolicySummary.notice }}</p></aside>
     <template v-if="!doneCompact || detailOpen">
     <p v-if="proposal.actionReason" class="notice">{{ proposal.actionReason }}</p>
     <p v-if="proposal.kind === 'system.backup'" class="notice">固定范围：系统数据库完整备份。确认后启动后台任务，任务完成情况以服务器回执为准。</p>
@@ -53,7 +54,7 @@
 import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue';
 import { showConfirmDialog } from 'vant';
 import { editAiProposal, actOnAiProposal, executeAiProposal, getAiProposal } from '@/utils/api/ai';
-import { AI_PROPOSAL_LABELS } from '@/utils/aiBusinessContract';
+import { AI_PROPOSAL_LABELS, getAiBookingPolicySummary } from '@/utils/aiBusinessContract';
 import { getAiProposalSnapshot, getAiProposalChanges, formatAiProposalValue } from '@/utils/aiProposalDisplay';
 const props = defineProps({ proposal: { type: Object, required: true }, disabled: Boolean, startExpanded: Boolean, operations: Object });
 const emit = defineEmits(['change', 'working']);
@@ -70,10 +71,14 @@ const schemas = {
   'fixedAsset.create':[f('info','资产名称'),f('tag','品类'),f('buyPrice','购置价','money'),f('useYears','使用年限','number'),f('residualRate','残值率','number'),f('buyDate','购买日期','date')],
   'fixedAsset.update':[target,f('info','资产名称'),f('tag','品类')], 'fixedAsset.delete':[target],'fixedAsset.restore':[target],'fixedAsset.permanentDelete':[target],
   'fund.returnBatch':[f('fundId','基金')], 'system.backup':[],
+  'category.create':[f('categoryType','分类类型','text',['income','expense','asset','fixed','bank']),f('name','分类名称'),f('remark','备注','textarea')],
+  'category.update':[f('targetId','目标分类'),f('remark','备注','textarea')],
 };
 const schema = computed(() => schemas[props.proposal.kind] || []);
 const fieldLabels = { ...Object.fromEntries(Object.values(schemas).flat().map(field => [field.key,field.label])), alias:'别名',name:'名称',status:'状态',amount:'金额',date:'日期',info:'资产名称' };
 const fields = computed(() => props.proposal.fields || props.proposal.payload || {});
+const bookingPolicySummary = computed(() => props.proposal.kind === 'budget.create'
+  ? getAiBookingPolicySummary(props.proposal.bookingPolicy, { now: clock.value }) : null);
 const title = computed(() => AI_PROPOSAL_LABELS[props.proposal.kind]);
 const expired = computed(() => clock.value >= props.proposal.expiresAt);
 const terminalStatuses = ['committed','executed','discarded','expired','failed'];
@@ -88,18 +93,23 @@ const COMPACT_KEYS = {
   'todo.complete':['targetId','status'],'todo.delete':['targetId'],'diary.create':['content','mood','date'],'card.metadata':['targetId','alias','status'],
   'fixedAsset.create':['info','buyPrice','buyDate'],'fixedAsset.update':['targetId','info','tag'],'fixedAsset.delete':['targetId'],'fixedAsset.restore':['targetId'],
   'fixedAsset.permanentDelete':['targetId'],'fund.returnBatch':['fundId'],'system.backup':[],
+  'category.create':['categoryType','name','remark'],'category.update':['targetId','remark'],
 };
 const doneCompact = computed(() => {
   // 2026-11-10 C1 终态统一紧凑：除已执行外，已取消/已过期/已失败也折叠为一行，
   // 与草稿卡 committed 紧凑对齐；字段与回执收进「详细」。
   return ['committed', 'executed', 'discarded', 'expired', 'failed'].includes(props.proposal.status) || expired.value;
 });
-const terminalNote = computed(() => doneCompact.value && !['committed', 'executed'].includes(props.proposal.status) ? status.value : '');
 const isBackup = computed(() => props.proposal.kind === 'system.backup');
 const receiptTone = computed(() => {
   if (!isBackup.value) return props.proposal.status === 'failed' ? 'failed' : 'success';
   const state = props.proposal.receipt?.status;
   return ['succeeded','completed'].includes(state) ? 'success' : ['failed','cancelled'].includes(state) ? 'failed' : 'pending';
+});
+const terminalNote = computed(() => {
+  if (!doneCompact.value) return '';
+  if (!['committed', 'executed'].includes(props.proposal.status)) return status.value;
+  return !isBackup.value && props.proposal.receipt?.recordId ? '已完成' : '';
 });
 // 终态状态符：取消/过期=🚫、失败=⚠️；已执行沿用 ✅/⏳/❌（备份任务按回执状态）。
 const doneIcon = computed(() => ['discarded', 'expired'].includes(props.proposal.status) || (expired.value && !['committed', 'executed', 'failed'].includes(props.proposal.status)) ? '🚫'
@@ -197,6 +207,7 @@ input[type=checkbox]{width:18px;height:18px;min-height:0;padding:0;accent-color:
 .done-head{display:inline-flex;align-items:center;gap:4px}.done-note{font-size:var(--ai-label-size,10px);color:var(--theme-text-secondary);font-weight:400;white-space:nowrap}.done-check,.detail-toggle{flex-shrink:0}.detail-toggle{margin-left:auto;display:inline-flex;align-items:center;justify-content:center;gap:3px;min-height:32px;border:0;background:transparent;padding:2px 6px;color:var(--van-primary-color);font-size:var(--ai-body-size,11px);cursor:pointer}.detail-toggle .van-icon{font-size:var(--ai-label-size,10px)}
 .compact{margin:var(--ai-card-gap,6px) 0 0;display:flex;flex-direction:column;gap:4px}.compact-row{display:flex;align-items:baseline;gap:var(--ai-card-gap,6px);font-size:var(--ai-body-size,11px);line-height:1.5}.compact-row>span{flex-shrink:0;font-size:var(--ai-label-size,10px);color:var(--theme-text-secondary)}.compact-row>p{margin:0;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}
 .fields,dl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--ai-card-gap,6px);font-size:var(--ai-body-size,11px);margin:var(--ai-card-gap,6px) 0}dl>div{min-width:0}dt{color:var(--theme-text-secondary);font-size:var(--ai-label-size,10px);margin-bottom:2px}dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5}
+.booking-policy{margin:var(--ai-card-gap,6px) 0;padding:var(--ai-card-gap,6px);border:1px solid var(--theme-border);border-radius:7px;background:var(--theme-bg-primary);overflow-wrap:anywhere}.booking-policy>strong{font-size:var(--ai-label-size,10px)}.booking-policy>p{margin:3px 0;white-space:pre-wrap}
 .snapshot{border-bottom:1px solid var(--theme-border);margin:var(--ai-card-gap,6px) 0;padding-bottom:var(--ai-card-gap,6px)}.snapshot>strong{font-size:var(--ai-label-size,10px)}
 .changes{margin:var(--ai-card-gap,6px) 0;padding:var(--ai-card-gap,6px);border:1px solid var(--theme-border);border-radius:7px;background:var(--theme-bg-primary);font-size:var(--ai-body-size,11px)}.changes>strong,.changes>div>span{font-size:var(--ai-label-size,10px)}.changes>div{margin-top:var(--ai-card-gap,6px)}.changes>div>span,.changes del{color:var(--theme-text-secondary)}.changes p{display:flex;align-items:center;gap:var(--ai-card-gap,6px);flex-wrap:wrap;margin:3px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5}.changes b{font-weight:550;color:var(--van-primary-color)}
 .notice,small{color:var(--theme-text-secondary);font-size:var(--ai-label-size,10px);line-height:1.55;overflow-wrap:anywhere}.notice{margin:var(--ai-card-gap,6px) 0}small{display:block;margin-top:var(--ai-card-gap,6px)}

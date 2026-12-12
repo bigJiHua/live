@@ -17,10 +17,13 @@
         :class="{
           'is-selected': selectedId === item.id,
           'is-dimmed': selectedId !== null && selectedId !== item.id,
+          'is-inactive': isInactive(item),
         }"
         :style="getCardStyle(item, index)"
         @click.stop="handleCardClick(item)"
       >
+        <!-- 状态角标：挂失 / 已注销 / 已隐藏 -->
+        <div class="card-status-ribbon" v-if="statusLabel(item)">{{ statusLabel(item) }}</div>
         <!-- 隐藏的图片用于检测卡面图片加载失败 -->
         <img
           v-if="item.cardImgUrl"
@@ -260,6 +263,16 @@ const bankInitial = (name) => {
   if (n === "中国银行" || n.startsWith("中国银行")) return "中";
   if (n.startsWith("中国")) return n.slice(2).charAt(0) || "";
   return n.charAt(0);
+};
+
+// 状态置灰：挂失/注销/隐藏 卡片统一灰显并打角标（注销/隐藏仅在对应特殊视图出现）
+const isInactive = (item) =>
+  item.status === "挂失" || item.status === "注销" || Boolean(item.isHide);
+const statusLabel = (item) => {
+  if (item.status === "挂失") return "挂失";
+  if (item.status === "注销") return "已注销";
+  if (Boolean(item.isHide)) return "已隐藏";
+  return "";
 };
 
 const getCardStyle = (item, index) => {
@@ -570,5 +583,25 @@ const formatCardNo = (item) => {
 .close-btn:active {
   transform: translateX(-50%) scale(0.92);
   background: rgba(255, 255, 255, 0.3);
+}
+
+/* 状态置灰卡（挂失/已注销/已隐藏） */
+.bank-card-item.is-inactive {
+  filter: grayscale(0.9);
+}
+.card-status-ribbon {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 3;
+  padding: 2px 10px;
+  border-radius: 10px;
+  font-size: 11px;
+  letter-spacing: 1px;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(4px);
+  pointer-events: none;
 }
 </style>

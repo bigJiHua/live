@@ -73,6 +73,10 @@ function forceLogin(message) {
 // 注册 forceLogin 到 pin.js，避免循环依赖
 registerForceLogin(forceLogin);
 
+// 🔄 2026-11-15 审计修复④：fileRequest 等旁路通道的 HTTP 401 分支复用同一入口
+//    （冷却护栏 + 统一文案 + callServer:false），不再各写一份裸跳转。
+export { forceLogin };
+
 export function createResponseInterceptor() {
   // ⚠ 两个处理器提成具名函数：nonce 复用自愈重发后需要把响应**重新送回同一套判定逻辑**
   //   （见 replayAfterNonceConflict），保证 PIN / 401 / 提示等业务处理完全一致。
@@ -145,7 +149,7 @@ async function onFulfilled(response) {
       response.config.method?.toLowerCase()
     );
 
-    if (isWrite && res.status !== 202) {
+    if (isWrite && res.status !== 202 && response.config?.suppressSuccessToast !== true) {
       showSuccessToast(res.message || "成功");
     }
 
@@ -200,8 +204,13 @@ async function onRejected(error) {
   }
 
   if (status === 429) {
-    window.location.href = "/429";
-    return;
+    // AI 接口（/ai/**）的 429 是按账号的温和流控（AI_RATE_LIMIT + 优雅文案 + Retry-After），
+    // 不是反爆破硬拦截：不整页跳 /429，回落到常规 4xx 分支由 AI UI 就地消化
+    // （红 toast 显示后端文案 / 轮次失败态）。其余通道（邮箱验证码等）维持跳页。
+    if (!String(error.config?.url || "").startsWith("/ai")) {
+      window.location.href = "/429";
+      return;
+    }
   }
 
   if (!response) {
