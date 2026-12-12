@@ -1,5 +1,14 @@
 <template>
   <div class="page-card-list" :class="{ 'sort-page': sortMode, scrolled: cardListScrolled }" @scroll.passive="onCardListScroll">
+    <!-- 特殊视图横幅：已注销 / 已隐藏 -->
+    <transition name="fade">
+      <div class="special-banner" v-if="specialView && !sortMode" @click="exitSpecial">
+        <van-icon :name="specialView === 'cancelled' ? 'warning-o' : 'closed-eye'" />
+        <span class="special-banner-text">{{ specialView === 'cancelled' ? '已注销卡片' : '隐藏卡片' }} · {{ displayCardList.length }} 张，点击返回</span>
+        <van-icon name="cross" class="special-banner-close" />
+      </div>
+    </transition>
+
     <!-- 排序模式：简洁 list + 拖拽（vuedraggable） -->
     <div v-if="sortMode" class="sort-scroll">
       <draggable
@@ -40,15 +49,32 @@
     />
 
     <van-empty
-      v-if="!loading && cardList.length === 0"
-      description="暂无信用卡，如需添加银行卡请先到应用设置-银行分类新增银行信息！"
+      v-if="!loading && displayCardList.length === 0"
+      :description="emptyText"
     />
 
     <div class="add-btn-wrap" :class="{ hidden: cardListScrolled }" v-if="selectedId === null && !sortMode">
+      <div class="entries-btn" :class="{ active: showEntries || specialView }" @click="showEntries = !showEntries">
+        <van-icon name="bars" />
+      </div>
       <button class="glass-add-btn" @click="goToAdd">
         <van-icon name="plus" />
         <span>添加信用卡</span>
       </button>
+      <!-- 圆形扩展弹窗：已注销 / 已隐藏 -->
+      <transition name="entries-pop">
+        <div class="entries-menu" v-if="showEntries">
+          <div class="entries-item" :class="{ active: specialView === 'cancelled' }" @click="toggleSpecial('cancelled')">
+            <span class="entries-label">已注销卡片</span>
+            <span class="entries-count">{{ cancelledCount }}</span>
+          </div>
+          <div class="entries-item" :class="{ active: specialView === 'hidden' }" @click="toggleSpecial('hidden')">
+            <span class="entries-label">隐藏卡片</span>
+            <span class="entries-count">{{ hiddenCount }}</span>
+          </div>
+        </div>
+      </transition>
+      <div class="entries-mask" v-if="showEntries" @click="showEntries = false"></div>
     </div>
 
     <van-overlay :show="loading" z-index="2000">
@@ -126,12 +152,47 @@ const buildMaskedList = (list) =>
     };
   });
 
-// 传给 CardStack 的列表：预览模式用稳定缓存，否则用原始数据
-const displayCardList = computed(() =>
-  previewMode.value ? maskedCardList.value : cardList.value
+// 正常视图列表：过滤 注销/隐藏（挂失保留，由 CardStack 灰显+角标呈现）
+const normalList = computed(() =>
+  cardList.value.filter((c) => c.status !== "注销" && !Boolean(c.isHide))
 );
+// 特殊视图：已注销 / 已隐藏（数据来自本页 cardType 请求，借记/信用互不串扰）
+const specialView = ref(null); // 'cancelled' | 'hidden' | null
+const specialList = computed(() => {
+  if (specialView.value === "cancelled")
+    return cardList.value.filter((c) => c.status === "注销");
+  if (specialView.value === "hidden")
+    return cardList.value.filter((c) => Boolean(c.isHide));
+  return [];
+});
+const cancelledCount = computed(
+  () => cardList.value.filter((c) => c.status === "注销").length
+);
+const hiddenCount = computed(
+  () => cardList.value.filter((c) => Boolean(c.isHide)).length
+);
+const showEntries = ref(false);
+const toggleSpecial = (view) => {
+  specialView.value = specialView.value === view ? null : view;
+  showEntries.value = false;
+  selectedId.value = null;
+};
+const exitSpecial = () => {
+  specialView.value = null;
+};
+const emptyText = computed(() => {
+  if (specialView.value === "cancelled") return "暂无已注销信用卡";
+  if (specialView.value === "hidden") return "暂无隐藏的信用卡";
+  return "暂无信用卡，如需添加银行卡请先到应用设置-银行分类新增银行信息！";
+});
 
-watch([previewMode, cardList], ([mode, list]) => {
+// 传给 CardStack 的列表：特殊视图优先；预览模式用稳定缓存，否则用正常列表
+const displayCardList = computed(() => {
+  if (specialView.value) return specialList.value;
+  return previewMode.value ? maskedCardList.value : normalList.value;
+});
+
+watch([previewMode, normalList], ([mode, list]) => {
   maskedCardList.value = mode ? buildMaskedList(list) : [];
 });
 
@@ -194,7 +255,7 @@ const loadBankList = async () => {
 const loadCards = async (silent = false) => {
   if (!silent) loading.value = true;
   try {
-    const res = await getCardList({ cardType: "credit" });
+    const res = await getCardList({ cardType: "credit", includeInactive: 1 });
     const data = res.data || res || [];
     cardList.value = data.map((item) => {
       const bankInfo = getBankInfo(item.bank_id || item.bankId);
@@ -384,6 +445,9 @@ onMounted(async () => {
   left: 20px;
   right: 20px;
   z-index: 12000;
+  display: flex;
+  align-items: center;
+  gap: 12px;
   transition: transform 0.3s ease, opacity 0.3s ease;
 }
 .add-btn-wrap.hidden {
@@ -395,7 +459,8 @@ onMounted(async () => {
   padding-bottom: 24px;
 }
 .glass-add-btn {
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   height: 56px;
   background: var(--van-danger-color, #ee0a24);
   color: #fff;
@@ -410,6 +475,109 @@ onMounted(async () => {
   /* 同步 APP（2026-10-12）：光晕跟随主色（本页是 danger 红）；color-mix 兜底写法 */
   box-shadow: 0 8px 24px rgba(238, 10, 36, 0.3);
   box-shadow: 0 8px 24px color-mix(in srgb, var(--van-danger-color, #ee0a24) 42%, transparent);
+}
+
+/* 已注销/已隐藏 入口按钮与圆形扩展弹窗 */
+.entries-btn {
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--theme-bg-tertiary, #e5e6eb);
+  color: var(--theme-text-secondary);
+  border: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 20px;
+  cursor: pointer;
+  transition: transform 0.15s ease;
+}
+.entries-btn:active {
+  transform: scale(0.92);
+}
+.entries-btn.active {
+  background: var(--van-danger-color, #ee0a24);
+  color: #fff;
+}
+.entries-menu {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 12px);
+  min-width: 180px;
+  padding: 6px;
+  border-radius: 14px;
+  background: var(--theme-bg-secondary);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.15);
+  z-index: 12002;
+}
+.entries-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  font-size: 14px;
+  color: var(--theme-text-primary);
+  cursor: pointer;
+}
+.entries-item:active {
+  background: var(--theme-bg-tertiary, #f2f3f5);
+}
+.entries-item.active {
+  color: var(--van-danger-color, #ee0a24);
+  font-weight: 600;
+}
+.entries-count {
+  font-size: 12px;
+  color: var(--theme-text-tertiary);
+}
+.entries-item.active .entries-count {
+  color: var(--van-danger-color, #ee0a24);
+}
+.entries-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 12001;
+}
+.entries-pop-enter-active,
+.entries-pop-leave-active {
+  transition: transform 0.2s ease, opacity 0.2s ease, border-radius 0.2s ease;
+  transform-origin: bottom left;
+}
+.entries-pop-enter-from,
+.entries-pop-leave-to {
+  transform: scale(0.2);
+  opacity: 0;
+  border-radius: 50%;
+}
+
+/* 特殊视图横幅 */
+.special-banner {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  margin: 12px 16px 0;
+  padding: 7px 12px;
+  border-radius: 18px;
+  background: var(--theme-bg-secondary);
+  color: var(--theme-text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+.special-banner-close {
+  font-size: 12px;
+}
+
+.fade-enter-active,
+.fade-leave-active {
+  transition: opacity 0.25s ease;
+}
+.fade-enter-from,
+.fade-leave-to {
+  opacity: 0;
 }
 
 .flex-center {

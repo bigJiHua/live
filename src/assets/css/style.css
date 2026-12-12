@@ -41,6 +41,9 @@
   --money-income-text: #c0102a;
   --money-expense: #07c160;
   --money-expense-text: #0a7a45;
+  /* 收支色 RGB 分量：供 rgba(var(--money-*-rgb), a) 半透明边框/底纹用 */
+  --money-income-rgb: 238, 10, 36;
+  --money-expense-rgb: 7, 193, 96;
 
   --theme-bg-primary: #f7f8fa;
   --theme-bg-secondary: #ffffff;

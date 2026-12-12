@@ -35,6 +35,22 @@
           </div>
           <van-icon name="arrow" color="#c8c9cc" />
         </div>
+        <div class="menu-item" @click="goToPage('card-log')">
+          <div class="menu-icon blue"><van-icon name="orders-o" /></div>
+          <div class="menu-info">
+            <div class="menu-title">银行卡操作日志</div>
+            <div class="menu-desc">查看卡片信息变更与操作记录</div>
+          </div>
+          <van-icon name="arrow" color="#c8c9cc" />
+        </div>
+        <div class="menu-item" @click="goToPage('deleted-card-flows')">
+          <div class="menu-icon orange"><van-icon name="delete-o" /></div>
+          <div class="menu-info">
+            <div class="menu-title">已删卡流水</div>
+            <div class="menu-desc">选择已删除的卡片查看历史流水</div>
+          </div>
+          <van-icon name="arrow" color="#c8c9cc" />
+        </div>
         <div v-if="!isDemo" class="menu-item" @click="goToPage('login-log')">
           <div class="menu-icon red"><van-icon name="manager-o" /></div>
           <div class="menu-info">
@@ -61,6 +77,8 @@ const goToPage = (type) => {
     export: "/finance/data/export",
     import: "/finance/data/import",
     backup: "/finance/data/backup",
+    "card-log": "/card/logs",
+    "deleted-card-flows": "/finance/data/deleted-card-flows",
     "login-log": "/finance/data/login-log",
   };
   if (routes[type]) {

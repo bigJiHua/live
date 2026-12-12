@@ -14,7 +14,7 @@
         <div class="overview-right">
           <div class="ov-row">
             <span class="ov-label">支出</span>
-            <span class="ov-val expense">{{ sign(monthExpense) }}{{ formatCompact(Math.abs(monthExpense)) }}</span>
+            <span class="ov-val expense">-{{ formatCompact(Math.abs(monthExpense)) }}</span>
           </div>
           <div class="ov-row">
             <span class="ov-label">收入</span>
