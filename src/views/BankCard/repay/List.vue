@@ -399,7 +399,6 @@ onMounted(() => {
   justify-content: space-between;
   align-items: center;
   padding-top: 12px;
-  border: 1px solid var(--theme-border);
 }
 
 .repay-method {
